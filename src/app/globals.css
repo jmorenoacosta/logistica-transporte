@@ -1,0 +1,253 @@
+@import "tailwindcss";
+
+@theme {
+  --font-display: "Barlow Condensed", "Arial Narrow", sans-serif;
+  --font-body: "Instrument Sans", "Segoe UI", sans-serif;
+  --font-mono: "IBM Plex Mono", ui-monospace, monospace;
+
+  /* Base grafito: sobria, legible y apropiada para operación continua */
+  --color-ink-950: #0b0f16;
+  --color-ink-900: #101722;
+  --color-ink-850: #151d29;
+  --color-ink-800: #192331;
+  --color-ink-750: #202b3b;
+  --color-ink-700: #2a3749;
+  --color-ink-600: #3b4a5f;
+  --color-ink-500: #53647a;
+
+  --color-fog-100: #f4f7fb;
+  --color-fog-200: #d6deea;
+  --color-fog-400: #9cabbf;
+  --color-fog-500: #748398;
+
+  /* safety conserva el nombre por compatibilidad, ahora es azul corporativo */
+  --color-safety-300: #8ab8ff;
+  --color-safety-400: #5b9cff;
+  --color-safety-500: #377ee9;
+  --color-safety-600: #2465c4;
+  --color-safety-900: #132f5a;
+
+  --color-go-400: #4ac184;
+  --color-go-600: #278d5d;
+  --color-cyanx-400: #55b8d7;
+  --color-amberx-400: #e5b85e;
+  --color-alarm-400: #e16a75;
+}
+
+html {
+  scroll-behavior: smooth;
+}
+
+/* Ningún desborde horizontal genera scroll en móvil. */
+html,
+body {
+  overflow-x: clip;
+}
+
+body {
+  min-height: 100vh;
+  background: #101722;
+  color: var(--color-fog-100);
+  font-family: var(--font-body);
+}
+
+body::before {
+  content: "";
+  position: fixed;
+  inset: 0;
+  z-index: -1;
+  background:
+    radial-gradient(780px 360px at 78% -12%, rgba(55, 126, 233, 0.075), transparent 68%),
+    linear-gradient(180deg, #101722 0%, #0d141e 100%);
+}
+
+::selection {
+  background: rgba(55, 126, 233, 0.4);
+  color: #fff;
+}
+
+* {
+  scrollbar-width: thin;
+  scrollbar-color: #53647a transparent;
+}
+
+/* ── Superficies del sistema ─────────────────────────────────── */
+
+.panel {
+  background: #151d29;
+  border: 1px solid #2a3749;
+  border-radius: 8px;
+  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.16);
+}
+
+.panel-inset {
+  background: #101722;
+  border: 1px solid #2a3749;
+  border-radius: 6px;
+}
+
+/* Separador operativo discreto; conserva la clase existente sin cinta de peligro. */
+.hazard {
+  background: #377ee9;
+  opacity: 0.88;
+}
+
+.mono-label {
+  color: var(--color-fog-500);
+  font-family: var(--font-mono);
+  font-size: 10px;
+  font-weight: 500;
+  letter-spacing: 0.1em;
+  text-transform: uppercase;
+}
+
+/* ── Movimiento solo para comunicar estados, no como decoración ─ */
+
+@keyframes dashmove {
+  to {
+    stroke-dashoffset: -32;
+  }
+}
+
+.routedash {
+  stroke-dasharray: 7 9;
+  animation: dashmove 3.2s linear infinite;
+}
+
+/* Ticker queda disponible para compatibilidad, pero ya no se muestra en Torre. */
+.ticker-track {
+  animation: none;
+}
+
+@keyframes pulsedot {
+  0%,
+  100% {
+    box-shadow: 0 0 0 0 rgba(74, 193, 132, 0.35);
+  }
+  55% {
+    box-shadow: 0 0 0 5px rgba(74, 193, 132, 0);
+  }
+}
+
+.dot-live {
+  animation: pulsedot 2.4s ease-out infinite;
+}
+
+@keyframes pulsedot-blue {
+  0%,
+  100% {
+    box-shadow: 0 0 0 0 rgba(55, 126, 233, 0.38);
+  }
+  55% {
+    box-shadow: 0 0 0 6px rgba(55, 126, 233, 0);
+  }
+}
+
+.dot-active {
+  animation: pulsedot-blue 2s ease-out infinite;
+}
+
+@keyframes scanline {
+  0% {
+    top: -20%;
+  }
+  100% {
+    top: 110%;
+  }
+}
+
+.scanwrap {
+  position: relative;
+  overflow: hidden;
+}
+
+.scanwrap::after {
+  content: "";
+  position: absolute;
+  inset-inline: 0;
+  top: -20%;
+  height: 28px;
+  background: linear-gradient(180deg, transparent, rgba(55, 126, 233, 0.11), transparent);
+  animation: scanline 1.8s linear infinite;
+  pointer-events: none;
+}
+
+@keyframes blinkc {
+  0%,
+  49% {
+    opacity: 1;
+  }
+  50%,
+  100% {
+    opacity: 0;
+  }
+}
+
+.caret-blink {
+  animation: blinkc 1s steps(1) infinite;
+}
+
+.reveal {
+  opacity: 0;
+  transform: translateY(10px);
+  transition:
+    opacity 0.35s ease,
+    transform 0.35s ease;
+}
+
+.reveal.is-in {
+  opacity: 1;
+  transform: none;
+}
+
+@keyframes planin {
+  from {
+    opacity: 0;
+    transform: translateY(8px);
+  }
+  to {
+    opacity: 1;
+    transform: none;
+  }
+}
+
+.plan-in {
+  animation: planin 0.3s ease-out both;
+}
+
+@keyframes progressfill {
+  from {
+    width: 0%;
+  }
+}
+
+.progress-anim {
+  animation: progressfill 0.5s ease-out both;
+}
+
+.btn-press {
+  transition:
+    background-color 0.15s ease,
+    border-color 0.15s ease,
+    color 0.15s ease,
+    opacity 0.15s ease;
+}
+
+.btn-press:hover {
+  filter: brightness(1.06);
+}
+
+.btn-press:active {
+  opacity: 0.84;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    scroll-behavior: auto !important;
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+  }
+}
