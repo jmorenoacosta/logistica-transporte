@@ -2,9 +2,9 @@ import { NextResponse } from "next/server";
 import { and, eq } from "drizzle-orm";
 import { db } from "@/db";
 import { companies, scheduleSteps, shipments } from "@/db/schema";
-import { buildPlan, tryInterpret } from "@/lib/planner";
+import { analyzePhrase, buildPlan, tryInterpret } from "@/lib/planner";
 import { getSessionUser } from "@/lib/auth";
-import { loadOperationalSettings } from "@/lib/settings";
+import { loadCustomMaterials, loadOperationalSettings } from "@/lib/settings";
 
 /** Solo el administrador (torre) puede planificar nuevas órdenes. */
 export async function POST(req: Request) {
@@ -28,7 +28,10 @@ export async function POST(req: Request) {
     );
   }
 
-  const operational = await loadOperationalSettings();
+  const [operational, customMaterials] = await Promise.all([
+    loadOperationalSettings(),
+    loadCustomMaterials(),
+  ]);
   const companyRows = await db
     .select({
       id: companies.id,
@@ -55,11 +58,27 @@ export async function POST(req: Request) {
   const it = tryInterpret(phrase, operational.params, operational.market, companyRows, {
     origin: originSelection,
     destination: destinationSelection,
-  });
+  }, customMaterials);
   if (!it) {
     return NextResponse.json(
       {
         error: `No detecté ubicaciones de ${operational.market.name} en la frase. Menciona origen y destino dentro del mercado activo, por ejemplo: «Recoger 6 pallets en ${operational.market.cities[0]?.name ?? "origen"} y entregar en ${operational.market.cities[1]?.name ?? "destino"} mañana a las 8 am».`,
+      },
+      { status: 422 },
+    );
+  }
+
+  // Validación de datos mínimos: sin punto de recogida, material y cantidad/peso
+  // no se crea la operación.
+  const analysis = analyzePhrase(phrase, companyRows, operational.market, {
+    origin: originSelection,
+    destination: destinationSelection,
+  }, customMaterials);
+  if (analysis.missing.length > 0) {
+    return NextResponse.json(
+      {
+        error: "No se puede crear la operación: faltan datos mínimos de recogida.",
+        missing: analysis.missing,
       },
       { status: 422 },
     );

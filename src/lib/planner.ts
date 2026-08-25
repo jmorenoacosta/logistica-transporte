@@ -135,6 +135,16 @@ export function getCitiesForCountry(code: string | null | undefined): City[] {
   return getCountryMarket(code).cities;
 }
 
+export interface MaterialType {
+  label: string;
+  /** Palabras clave ya normalizadas (minúsculas, sin acentos). */
+  keywords: string[];
+  ref?: boolean;
+  heavy?: boolean;
+  /** true cuando el tipo fue agregado dinámicamente desde Configuración o la consola. */
+  custom?: boolean;
+}
+
 const CARGO: { rx: RegExp; label: string; ref?: boolean; heavy?: boolean }[] = [
   { rx: /electronic|electronica|electrodomestic|telefon|computador/, label: "Electrónicos" },
   { rx: /alimento|perecedero|comida|fruta|verdura|lacteo|carne|pescado/, label: "Alimentos perecederos", ref: true },
@@ -148,6 +158,41 @@ const CARGO: { rx: RegExp; label: string; ref?: boolean; heavy?: boolean }[] = [
   { rx: /cemento|acero|construccion|varilla|material/, label: "Materiales de construcción", heavy: true },
   { rx: /grano|agricol|semilla|cafe|maiz|fertilizante/, label: "Granel agrícola" },
 ];
+
+export const BUILTIN_MATERIALS: MaterialType[] = CARGO.map((item) => ({
+  label: item.label,
+  keywords: [],
+  ref: item.ref,
+  heavy: item.heavy,
+}));
+
+function keywordHit(n: string, keyword: string): boolean {
+  const k = norm(keyword);
+  if (!k) return false;
+  const esc = k.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  if (k.length <= 3) return new RegExp(`(^|[^a-z0-9])${esc}($|[^a-z0-9])`).test(n);
+  return n.includes(k);
+}
+
+/**
+ * Detecta el tipo de material: primero los catálogos base y luego los tipos
+ * agregados dinámicamente (por etiqueta o palabras clave).
+ */
+export function detectMaterial(
+  normalizedPhrase: string,
+  extraMaterials: MaterialType[] = [],
+): MaterialType | null {
+  const builtin = CARGO.find((item) => item.rx.test(normalizedPhrase));
+  if (builtin) {
+    return BUILTIN_MATERIALS.find((item) => item.label === builtin.label) ?? null;
+  }
+  for (const material of extraMaterials) {
+    const label = norm(material.label);
+    if (label.length >= 3 && keywordHit(normalizedPhrase, label)) return material;
+    if (material.keywords.some((keyword) => keywordHit(normalizedPhrase, keyword))) return material;
+  }
+  return null;
+}
 
 const WEEKDAYS = ["domingo", "lunes", "martes", "miercoles", "jueves", "viernes", "sabado"];
 const MONTHS = [
@@ -246,6 +291,7 @@ export function tryInterpret(
   market: CountryMarket = COUNTRY_MARKETS.MX,
   companies: CompanyLocation[] = [],
   selections: CompanySelections = {},
+  extraMaterials: MaterialType[] = [],
 ): Interpretation | null {
   const phrase = rawPhrase.trim();
   const n = norm(phrase);
@@ -266,18 +312,28 @@ export function tryInterpret(
   }
   mentions.sort((a, b) => a.idx - b.idx);
 
-  // Empresas conocidas: el nombre se reconoce antes de interpretar dirección libre.
+  // Empresas conocidas: el nombre se reconoce antes de interpretar dirección libre,
+  // y una dirección escrita se valida contra el directorio para asociar la ficha existente.
   const companyMentions: { company: CompanyLocation; idx: number; role: "pick" | "drop" | null }[] = [];
+  const roleAt = (idx: number): "pick" | "drop" | null => {
+    const window = n.slice(Math.max(0, idx - 80), idx);
+    if (/(entregar|entrega|entregue|destino|hacia|llevar|trasladar|hasta|con destino)/.test(window)) return "drop";
+    if (/(recoger|recolectar|colectar|retirar|pickup|recolecc|carga|salir|desde|origen)/.test(window)) return "pick";
+    return null;
+  };
+
   for (const company of companies) {
     const idx = matchWord(n, norm(company.name));
-    if (idx >= 0) {
-      const window = n.slice(Math.max(0, idx - 80), idx);
-      let role: "pick" | "drop" | null = null;
-      if (/(entregar|entrega|entregue|destino|hacia|llevar|trasladar|hasta|con destino)/.test(window)) role = "drop";
-      else if (/(recoger|recolectar|colectar|retirar|pickup|recolecc|carga|salir|desde|origen)/.test(window)) role = "pick";
-      companyMentions.push({ company, idx, role });
+    if (idx >= 0) companyMentions.push({ company, idx, role: roleAt(idx) });
+  }
+
+  for (const span of extractAddressSpans(phrase)) {
+    const byAddress = matchCompanyByAddress(span.text, companies);
+    if (byAddress && !companyMentions.some((m) => m.company.id === byAddress.id)) {
+      companyMentions.push({ company: byAddress, idx: span.start, role: roleAt(span.start) });
     }
   }
+
   companyMentions.sort((a, b) => a.idx - b.idx);
   const companyPick = companyMentions.find((m) => m.role === "pick")?.company ?? null;
   const companyDrop = companyMentions.find((m) => m.role === "drop")?.company ?? null;
@@ -440,16 +496,14 @@ export function tryInterpret(
     qtyExplicit = true;
   }
 
+  const material = detectMaterial(n, extraMaterials);
   let cargoLabel = "Mercancía general";
   let refByCargo = false;
   let heavy = false;
-  for (const c of CARGO) {
-    if (c.rx.test(n)) {
-      cargoLabel = c.label;
-      refByCargo = !!c.ref;
-      heavy = !!c.heavy;
-      break;
-    }
+  if (material) {
+    cargoLabel = material.label;
+    refByCargo = !!material.ref;
+    heavy = !!material.heavy;
   }
 
   const refrigerated = refByCargo || /refrigerad|congelad|cadena de frio|temperatura controlada/.test(n);
@@ -670,3 +724,318 @@ export function buildPlan(
 
   return { shipment, steps };
 }
+
+// ── Detección de empresas, direcciones y requisitos mínimos ────
+
+const STREET_PREFIX =
+  /^(?:av\.?|avenida|calle|cra\.?|carrera|cl\.?|cll\.?|calz\.?|calzada|blvd\.?|bulevar|panamericana|ruta|carr\.?|carretera|km)\s/i;
+
+const ADDRESS_SPAN =
+  /(?:av\.?|avenida|calle|cra\.?|carrera|cl\.?|cll\.?|calz\.?|calzada|blvd\.?|bulevar|panamericana|ruta|carr\.?|carretera|km)\s+[\w.\-#° ]{0,40}?\d[\w.\-#° ]{0,40}/gi;
+
+export function isAddressLike(value: string): boolean {
+  const trimmed = value.trim();
+  return STREET_PREFIX.test(trimmed) || (/\d/.test(trimmed) && new RegExp(ADDRESS_SPAN.source, "i").test(trimmed));
+}
+
+/**
+ * Busca una empresa registrada cuyo directorio coincida con la dirección escrita.
+ * Los números (calle/número) pesan más que las palabras; exige igualdad,
+ * contención o alta solapación con números compartidos.
+ */
+export function matchCompanyByAddress(text: string, companies: CompanyLocation[]): CompanyLocation | null {
+  const t = norm(text);
+  if (t.length < 6) return null;
+
+  let best: { company: CompanyLocation; score: number } | null = null;
+  for (const company of companies) {
+    const a = norm(company.address);
+    if (a.length < 4) continue;
+
+    let score = 0;
+    if (a === t) score = 100;
+    else if (a.includes(t) || t.includes(a)) score = 85;
+    else {
+      const sa = new Set(a.split(/[^a-z0-9]+/).filter((token) => token.length >= 2));
+      const sb = new Set(t.split(/[^a-z0-9]+/).filter((token) => token.length >= 2));
+      const shared = [...sa].filter((token) => sb.has(token));
+      const sharedNumbers = shared.filter((token) => /\d/.test(token));
+      const ratio = shared.length / Math.max(1, Math.min(sa.size, sb.size));
+      // Los números de calle/número son la señal fuerte: con ellos basta una
+      // solapación alta; sin números se exige más coincidencia de palabras.
+      if (sharedNumbers.length > 0 && ratio >= 0.55) score = 60 + ratio * 40;
+      else if (shared.length >= 3 && ratio >= 0.7) score = 50 + ratio * 40;
+    }
+
+    if (score >= 60 && score > (best?.score ?? 0)) best = { company, score };
+  }
+  return best?.company ?? null;
+}
+
+export function extractAddressSpans(phrase: string): Array<{ text: string; start: number; end: number }> {
+  const spans: Array<{ text: string; start: number; end: number }> = [];
+  for (const match of phrase.matchAll(new RegExp(ADDRESS_SPAN.source, "gi"))) {
+    const text = match[0].replace(/\s+/g, " ").trim();
+    if (text.length >= 5 && /\d/.test(text)) {
+      spans.push({ text, start: match.index ?? 0, end: (match.index ?? 0) + match[0].length });
+    }
+  }
+  return spans;
+}
+
+const NAME_SEQUENCE =
+  /[A-ZÁÉÍÓÚÜÑ][a-záéíóúüñ]+(?:[A-ZÁÉÍÓÚÜÑ][a-záéíóúüñ]+)*(?:[ \t]+[A-ZÁÉÍÓÚÜÑ][a-záéíóúüñ]+(?:[A-ZÁÉÍÓÚÜÑ][a-záéíóúüñ]+)*|[ \t]+(?:de|del|la|el|los|las|y|&)[ \t]+[A-ZÁÉÍÓÚÜÑ][a-záéíóúüñ]+(?:[A-ZÁÉÍÓÚÜÑ][a-záéíóúüñ]+)*)*/g;
+
+const NAME_STOPWORDS = new Set([
+  "recoger", "recolectar", "colectar", "retirar", "recogida", "recoleccion", "pickup", "pick", "up",
+  "entregar", "entrega", "entregue", "llevar", "lleve", "trasladar", "traslado", "destino",
+  "necesito", "cargar", "carga", "mercancia", "bodega", "almacen", "deposito", "base",
+  "manana", "hoy", "ma", "pm", "a", "y", "en", "a", "con", "para", "por", "del", "la", "el", "los", "las",
+  "pallets", "pallet", "tarimas", "tarima", "cajas", "caja", "toneladas", "tonelada", "kilos", "kg",
+  "bultos", "unidades", "piezas", "paquetes", "bidones",
+  "electronicos", "electrodomesticos", "telefonos", "computadoras",
+  "alimentos", "perecederos", "medicamentos", "maquinaria", "textil", "ropa",
+  "repuestos", "insumos", "bebidas", "muebles", "quimicos", "cemento", "maiz", "cafe",
+]);
+
+/** Sustantivos genéricos de material: nunca son candidatos a nombre de empresa. */
+const MATERIAL_NOUN_STOPWORDS = new Set([
+  "plastico", "plasticos", "vidrio", "cristal", "metal", "acero", "carton", "papel", "ceramica",
+  "fibra", "resina", "solventes", "polvo", "granos", "fertilizante", "combustible", "gasolina",
+  "diesel", "diessel", "goma", "neumaticos", "tuberias", "valvulas", "baterias", "paneles",
+  "madera", "tela", "telas", "prenda", "prendas", "calzado", "maquinaria", "equipo", "herramientas",
+  "repuesto", "refaccion", "llanta", "motor", "electrodomestico", "telefonos", "computadoras",
+]);
+
+const QUANTITY_TEXT = /(\d+(?:[.,]\d+)?)\s*(pallets?|tarimas?|cajas?|toneladas?|tons?\b|kg|kilos|piezas?|unidades?|bultos?|bidones?|bobinas?|rollos?)/i;
+
+export function extractQuantityText(phrase: string): string | null {
+  const match = phrase.match(QUANTITY_TEXT);
+  if (!match) return null;
+  const amount = match[1].replace(",", ".");
+  const unitRaw = match[2].toLowerCase();
+  const unit = /pallet|tarima/.test(unitRaw) ? "pallets" : /caja/.test(unitRaw) ? "cajas" : /tonelada|ton/.test(unitRaw) ? "toneladas" : /kg|kilo/.test(unitRaw) ? "kg" : /pieza|unidad/.test(unitRaw) ? "piezas" : unitRaw.endsWith("s") ? unitRaw : `${unitRaw}s`;
+  return `${amount} ${unit}`;
+}
+
+export interface AddressSpan {
+  text: string;
+  start: number;
+  end: number;
+}
+
+export interface UnknownCompanyDetail {
+  name: string;
+  index: number;
+}
+
+export interface PhraseAnalysis {
+  interpretable: boolean;
+  missing: string[];
+  unknownCompanies: string[];
+  addresses: string[];
+  originCompany: CompanyLocation | null;
+  destinationCompany: CompanyLocation | null;
+  cargoLabel: string | null;
+  quantityText: string | null;
+  /** Palabra de la frase que probablemente sea el material (para registro en un clic). */
+  materialSuggestion: string | null;
+  /** Posición de cada empresa no registrada (para prellenar dirección/ciudad cercanas). */
+  unknownCompanyDetails: UnknownCompanyDetail[];
+  /** Direcciones detectadas con su posición en la frase. */
+  addressSpans: AddressSpan[];
+  /** Empresas registradas asociadas porque la frase incluye su dirección del directorio. */
+  matchedByAddress: Array<{ company: CompanyLocation; address: string }>;
+}
+
+const ARTICLE_WORDS = new Set(["la", "el", "los", "las", "un", "una", "unos", "unas", "de", "del", "al", "del", "para", "con"]);
+
+const MATERIAL_CONTEXT =
+  /\bde\s+([A-Za-zÁÉÍÓÚÜÑáéíóúüñ]{3,}(?:[ \t]+(?!(?:en|a|y|para|el|la|los|las|de|del|al|hoy|manana|ma|pm|am|con|por)\b)[A-Za-zÁÉÍÓÚÜÑáéíóúüñ]{2,}){0,2})/gi;
+
+/**
+ * Sugiere el material a partir del contexto de la frase ("…1 tonelada de Plástico…").
+ * Se prefiere el candidato que sigue a una cantidad; se descartan ciudades,
+ * empresas registradas, direcciones y palabras genéricas.
+ */
+export function suggestMaterialFromPhrase(
+  phrase: string,
+  registeredNames: Set<string>,
+  cityWords: Set<string>,
+): string | null {
+  let best: { text: string; score: number } | null = null;
+
+  for (const match of phrase.matchAll(MATERIAL_CONTEXT)) {
+    const text = match[0].replace(/\s+/g, " ").replace(/^de\s+/i, "").trim();
+    const normalized = norm(text);
+    if (normalized.length < 3 || normalized.length > 40) continue;
+    if (isAddressLike(text)) continue;
+    if (registeredNames.has(normalized)) continue;
+
+    const words = normalized.split(" ");
+    if (words[0] && ARTICLE_WORDS.has(words[0])) continue;
+    // Para la sugerencia NO se descartan sustantivos de material: son justo
+    // las palabras que queremos proponer registrar.
+    if (words.every((word) => NAME_STOPWORDS.has(word) || cityWords.has(word))) continue;
+
+    const before = phrase.slice(0, match.index ?? 0);
+    const afterQuantity = /\d+(?:[.,]\d+)?\s*(?:pallets?|tarimas?|cajas?|toneladas?|tons?|kg|kilos|piezas?|unidades?|bultos?|bidones?|contenedores?)?\s*$/.test(before);
+    const score = afterQuantity ? 2 : 1;
+    if (!best || score > best.score) best = { text, score };
+    if (score === 2) break;
+  }
+
+  return best?.text ?? null;
+}
+
+/**
+ * Análisis previo a la creación de la operación:
+ * distingue nombres de empresa (registrados o por registrar) de direcciones físicas,
+ * y verifica los datos mínimos de recogida (punto, material y cantidad/peso).
+ */
+export function analyzePhrase(
+  rawPhrase: string,
+  companies: CompanyLocation[] = [],
+  market: CountryMarket = COUNTRY_MARKETS.MX,
+  selections: CompanySelections = {},
+  extraMaterials: MaterialType[] = [],
+): PhraseAnalysis {
+  const phrase = rawPhrase.trim();
+  const n = norm(phrase);
+
+  const interpretable = tryInterpret(phrase, undefined, market, companies, selections) !== null;
+
+  // Empresa de origen/destino: selección explícita o heurística textual.
+  const windowRole = (index: number): "pick" | "drop" | null => {
+    const window = n.slice(Math.max(0, index - 80), index);
+    if (/(entregar|entrega|entregue|destino|hacia|llevar|trasladar|hasta|con destino)/.test(window)) return "drop";
+    if (/(recoger|recolectar|colectar|retirar|pickup|recolecc|carga|salir|desde|origen)/.test(window)) return "pick";
+    return null;
+  };
+
+  // Direcciones detectadas en la frase (antes de usarlas para match de empresas).
+  const addressSpans = extractAddressSpans(phrase);
+  const addresses = addressSpans.map((span) => span.text);
+
+  const companyMentions = companies
+    .map((company) => ({ company, index: n.indexOf(norm(company.name)) }))
+    .filter((entry) => entry.index >= 0);
+
+  // Una dirección escrita que coincide con el directorio asocia la ficha existente.
+  const matchedByAddress: Array<{ company: CompanyLocation; address: string }> = [];
+  for (const span of addressSpans) {
+    const byAddress = matchCompanyByAddress(span.text, companies);
+    if (byAddress && !companyMentions.some((entry) => entry.company.id === byAddress.id)) {
+      companyMentions.push({ company: byAddress, index: span.start });
+      matchedByAddress.push({ company: byAddress, address: span.text });
+    } else if (byAddress) {
+      const existing = matchedByAddress.find((entry) => entry.company.id === byAddress.id);
+      if (existing) existing.address = span.text;
+    }
+  }
+
+  companyMentions.sort((a, b) => a.index - b.index);
+
+  const picked = companyMentions.find((m) => windowRole(m.index) === "pick")?.company ?? null;
+  const dropped = companyMentions.find((m) => windowRole(m.index) === "drop")?.company ?? null;
+  const originCompany = selections.origin ?? picked ?? (companyMentions[0]?.company && companyMentions[0].company !== dropped ? companyMentions[0].company : null);
+  const destinationCompany = selections.destination ?? dropped ?? companyMentions.find((m) => m.company !== originCompany)?.company ?? null;
+
+  // Material primero: una palabra ya reconocida como material no puede
+  // interpretarse como nombre de empresa (sincroniza ambos detectores).
+  const cargo = detectMaterial(n, extraMaterials);
+  const cargoLabel = cargo ? cargo.label : null;
+  const quantityText = extractQuantityText(phrase);
+
+  const materialWords = new Set<string>();
+  const addMaterialWord = (value: string) => {
+    const valueNorm = norm(value);
+    if (valueNorm.length >= 3) materialWords.add(valueNorm);
+  };
+  if (cargo) {
+    addMaterialWord(cargo.label);
+    cargo.keywords.forEach(addMaterialWord);
+  }
+  for (const material of extraMaterials) {
+    addMaterialWord(material.label);
+    material.keywords.forEach(addMaterialWord);
+  }
+  BUILTIN_MATERIALS.forEach((material) => addMaterialWord(material.label));
+  MATERIAL_NOUN_STOPWORDS.forEach(addMaterialWord);
+
+  // Nombres capitalizados que no son ciudades, empresas registradas, materiales ni direcciones.
+  // Las ciudades de TODOS los mercados se reconocen como ubicación, no como empresa.
+  const registeredNames = new Set(companies.map((company) => norm(company.name)));
+  const cityWords = new Set(
+    Object.values(COUNTRY_MARKETS)
+      .flatMap((item) => item.cities)
+      .flatMap((city) => [city.name, ...city.aliases])
+      .map((value) => norm(value)),
+  );
+
+  // Sugerencia de material por contexto: evita clasificarla además como empresa.
+  const materialSuggestion = cargoLabel ? null : suggestMaterialFromPhrase(phrase, registeredNames, cityWords);
+  const materialSuggestionNorm = materialSuggestion ? norm(materialSuggestion) : null;
+
+  const unknownCompanies: string[] = [];
+  const unknownCompanyDetails: UnknownCompanyDetail[] = [];
+  const seen = new Set<string>();
+  for (const match of phrase.matchAll(NAME_SEQUENCE)) {
+    const text = match[0].replace(/\s+/g, " ").trim();
+    const normalized = norm(text);
+    const index = match.index ?? 0;
+
+    if (normalized.length < 3 || seen.has(normalized)) continue;
+    if (registeredNames.has(normalized)) continue;
+    if (cityWords.has(normalized)) continue;
+    if (materialWords.has(normalized)) continue;
+    if (materialSuggestionNorm && normalized === materialSuggestionNorm) continue;
+    if (isAddressLike(text)) continue;
+    if (addressSpans.some((span) => index >= span.start && index < span.end)) continue;
+
+    const words = normalized.split(" ");
+    if (
+      words.every(
+        (word) => NAME_STOPWORDS.has(word) || cityWords.has(word) || materialWords.has(word) || MATERIAL_NOUN_STOPWORDS.has(word),
+      )
+    ) {
+      continue;
+    }
+
+    seen.add(normalized);
+    unknownCompanies.push(text);
+    unknownCompanyDetails.push({ name: text, index });
+  }
+
+  const hasPickupPoint = Boolean(originCompany) || addresses.length > 0;
+
+  const missing: string[] = [];
+  if (!hasPickupPoint) {
+    missing.push("Punto de recogida: menciona una empresa registrada o una dirección física con número (ej. «Av. Reforma 123»).");
+  }
+  if (unknownCompanies.length > 0) {
+    missing.push(`Empresas no registradas: ${unknownCompanies.join(", ")}. Regístralas con su dirección para continuar.`);
+  }
+  if (!cargoLabel) {
+    missing.push("Tipo de material a recoger (ej. electrónicos, alimentos, medicamentos).");
+  }
+  if (!quantityText) {
+    missing.push("Cantidad o peso de la mercancía (ej. 6 pallets, 2 toneladas, 400 kg).");
+  }
+
+  return {
+    interpretable,
+    missing,
+    unknownCompanies,
+    addresses,
+    originCompany,
+    destinationCompany,
+    cargoLabel,
+    quantityText,
+    materialSuggestion,
+    unknownCompanyDetails,
+    addressSpans,
+    matchedByAddress,
+  };
+}
+

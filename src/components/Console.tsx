@@ -1,10 +1,12 @@
 "use client";
 
-import { useMemo, useRef, useState, type FormEvent } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent } from "react";
 import type { PlanResponse } from "@/lib/types";
-import type { CompanyLocation, CountryMarket } from "@/lib/planner";
-import { tryInterpret } from "@/lib/planner";
+import type { CompanyLocation, CountryMarket, MaterialType } from "@/lib/planner";
+import { analyzePhrase, tryInterpret } from "@/lib/planner";
 import { fmtDateTime } from "@/lib/format";
+import { CompanyModal } from "./CompanyModal";
+import { MaterialModal } from "./MaterialModal";
 import { IconBox, IconCheck, IconPin, IconSnow, IconSpark, IconTruck, IconZap } from "./icons";
 
 const STAGES = ["Interpretando instrucción", "Validando ubicaciones", "Asignando recursos", "Construyendo cronograma"];
@@ -85,13 +87,82 @@ export function Console({
   const [companyAddress, setCompanyAddress] = useState("");
   const [savingCompany, setSavingCompany] = useState(false);
   const [companyMessage, setCompanyMessage] = useState<string | null>(null);
+  const [modalFor, setModalFor] = useState<{ name: string; address: string; city: string } | null>(null);
+  const [materialModal, setMaterialModal] = useState<{ label: string } | null>(null);
+  const [successFlash, setSuccessFlash] = useState<string | null>(null);
+  const [extraMaterials, setExtraMaterials] = useState<MaterialType[]>([]);
   const timers = useRef<ReturnType<typeof setTimeout>[]>([]);
 
+  // Materiales personalizados: se cargan una vez y se refuerzan al registrar nuevos.
+  const loadMaterials = useCallback(() => {
+    fetch("/api/settings/materials")
+      .then((r) => (r.ok ? r.json() : null))
+      .then((data) => {
+        const list = (data?.materials ?? []) as MaterialType[];
+        setExtraMaterials(list.filter((item) => item.custom));
+      })
+      .catch(() => undefined);
+  }, []);
+
+  useEffect(() => {
+    loadMaterials();
+  }, [loadMaterials]);
+
   const live = useMemo(
-    () => (phrase.trim().length >= 8 ? tryInterpret(phrase, undefined, market ?? undefined, companies, { origin: originCompany ?? undefined, destination: destinationCompany ?? undefined }) : null),
-    [phrase, market, companies, originCompany, destinationCompany],
+    () => (phrase.trim().length >= 8 ? tryInterpret(phrase, undefined, market ?? undefined, companies, { origin: originCompany ?? undefined, destination: destinationCompany ?? undefined }, extraMaterials) : null),
+    [phrase, market, companies, originCompany, destinationCompany, extraMaterials],
   );
   const busy = stage >= 0;
+
+  // Análisis local y síncrono (sin red): máximo rendimiento mientras escribes.
+  const analysis = useMemo(
+    () => (phrase.trim().length >= 8 ? analyzePhrase(phrase, companies, market ?? undefined, { origin: originCompany ?? undefined, destination: destinationCompany ?? undefined }, extraMaterials) : null),
+    [phrase, companies, market, originCompany, destinationCompany, extraMaterials],
+  );
+  const blocked = Boolean(analysis && analysis.missing.length > 0);
+
+  // Ciudad única en la frase → preseleccionada al registrar una empresa.
+  const phraseCity = useMemo(() => {
+    if (!live || !market) return "";
+    const codes = new Set([live.originCode, live.destCode]);
+    if (codes.size !== 1) return "";
+    return market.cities.find((city) => city.code === [...codes][0])?.name ?? "";
+  }, [live, market]);
+
+  // Para cada empresa no registrada: ciudad más cercana al nombre en la frase.
+  const cityNearIndex = useCallback(
+    (index: number): string => {
+      if (!market) return "";
+      const tail = phrase.slice(index, index + 80).toLowerCase().normalize("NFD").replace(/[\u0300-\u036f]/g, "");
+      for (const city of market.cities) {
+        for (const alias of [city.name, ...city.aliases]) {
+          const a = alias.toLowerCase().normalize("NFD").replace(/[\u0300-\u036f]/g, "");
+          if (a.length >= 3 && tail.includes(a)) return city.name;
+        }
+      }
+      return phraseCity;
+    },
+    [market, phrase, phraseCity],
+  );
+
+  // Dirección más cercana al nombre de la empresa en la frase.
+  const addressNearIndex = useCallback(
+    (index: number): string => {
+      const spans = analysis?.addressSpans ?? [];
+      if (spans.length === 0) return "";
+      let best = "";
+      let bestDistance = Number.POSITIVE_INFINITY;
+      for (const span of spans) {
+        const distance = Math.abs(span.start - index);
+        if (distance < bestDistance) {
+          bestDistance = distance;
+          best = span.text;
+        }
+      }
+      return best;
+    },
+    [analysis?.addressSpans],
+  );
 
   const detectedOrigin = useMemo(
     () => (live?.originCompany ? companies.find((company) => company.name === live.originCompany) ?? null : null),
@@ -164,6 +235,10 @@ export function Console({
     }
     if (!live) {
       setError("No se pudo identificar la ruta. Revisa las ciudades o registra el punto operativo.");
+      return;
+    }
+    if (blocked && analysis) {
+      setError(`No se puede crear la operación. ${analysis.missing.join(" ")}`);
       return;
     }
 
@@ -283,6 +358,7 @@ export function Console({
               setPhrase(e.target.value);
               setError(null);
               setCompanyMessage(null);
+              setSuccessFlash(null);
             }}
             onKeyDown={(e) => {
               if ((e.ctrlKey || e.metaKey) && e.key === "Enter") {
@@ -329,7 +405,104 @@ export function Console({
           </section>
         )}
 
+        {analysis && analysis.unknownCompanies.length > 0 && !busy && (
+          <section className="mt-4 rounded-md border border-amberx-400/40 bg-amberx-400/5 p-4" aria-label="Empresas por registrar">
+            <p className="mono-label text-amberx-400">Empresas detectadas sin dirección</p>
+            <p className="mt-1 text-[12px] leading-snug text-fog-400">
+              El motor distinguió estos nombres de empresa del resto de la frase. Si la frase ya incluye dirección o ciudad, el
+              formulario llega prellenado: revisa y guarda con un clic para crear la operación y reutilizarla después.
+            </p>
+            <div className="mt-3 grid gap-2">
+              {analysis.unknownCompanies.map((candidate) => {
+                const detail = analysis.unknownCompanyDetails.find((item) => item.name === candidate);
+                const prefilledAddress = detail ? addressNearIndex(detail.index) : "";
+                const prefilledCity = detail ? cityNearIndex(detail.index) : phraseCity;
+                const prefilled = Boolean(prefilledAddress || prefilledCity);
+                return (
+                  <div key={candidate} className="flex min-w-0 flex-col gap-2 rounded-md border border-ink-600 bg-ink-950 px-3 py-2.5 sm:flex-row sm:items-center sm:justify-between">
+                    <span className="min-w-0 truncate text-[13px] font-semibold text-fog-100">{candidate}</span>
+                    <div className="flex shrink-0 flex-wrap items-center gap-2">
+                      {prefilled && (
+                        <span className="font-mono text-[9px] tracking-[0.12em] text-go-400">
+                          {prefilledAddress && prefilledCity ? "TODO PRELLENADO" : "PARCIALMENTE PRELLENADO"}
+                        </span>
+                      )}
+                      <button
+                        type="button"
+                        onClick={() => setModalFor({ name: candidate, address: prefilledAddress, city: prefilledCity })}
+                        className="btn-press rounded-md bg-amberx-400 px-3.5 py-1.5 font-mono text-[9.5px] font-bold tracking-[0.12em] text-ink-950 hover:brightness-110"
+                      >
+                        {prefilled ? "REVISAR Y REGISTRAR" : "REGISTRAR CON DIRECCIÓN"}
+                      </button>
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+          </section>
+        )}
+
+        {analysis && !analysis.cargoLabel && !busy && (
+          <section className="mt-4 rounded-md border border-cyanx-400/40 bg-cyanx-400/5 p-4" aria-label="Material no reconocido">
+            <p className="mono-label text-cyanx-400">Tipo de material no reconocido</p>
+            {analysis.materialSuggestion ? (
+              <>
+                <p className="mt-1 text-[12px] leading-snug text-fog-400">
+                  El motor cree que <strong className="text-fog-100">«{analysis.materialSuggestion}»</strong> es el material de esta orden.
+                  Regístralo con un clic y quedará disponible para esta y futuras operaciones.
+                </p>
+                <div className="mt-3 flex flex-wrap gap-2">
+                  <button
+                    type="button"
+                    onClick={() => setMaterialModal({ label: analysis.materialSuggestion ?? "" })}
+                    className="btn-press rounded-md bg-cyanx-400 px-3.5 py-1.5 font-mono text-[9.5px] font-bold tracking-[0.12em] text-ink-950 hover:brightness-110"
+                  >
+                    SÍ, REGISTRAR «{analysis.materialSuggestion.toUpperCase()}»
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setMaterialModal({ label: "" })}
+                    className="btn-press rounded-md border border-cyanx-400/50 px-3.5 py-1.5 font-mono text-[9.5px] font-semibold tracking-[0.12em] text-cyanx-400 hover:bg-cyanx-400/10"
+                  >
+                    NO, ES OTRO MATERIAL
+                  </button>
+                </div>
+              </>
+            ) : (
+              <>
+                <p className="mt-1 text-[12px] leading-snug text-fog-400">
+                  El catálogo del motor no reconoce la mercancía descrita. Regístrala con palabras clave y quedará disponible para esta y futuras operaciones.
+                </p>
+                <button
+                  type="button"
+                  onClick={() => setMaterialModal({ label: "" })}
+                  className="btn-press mt-3 rounded-md bg-cyanx-400 px-3.5 py-1.5 font-mono text-[9.5px] font-bold tracking-[0.12em] text-ink-950 hover:brightness-110"
+                >
+                  + AGREGAR TIPO DE MATERIAL
+                </button>
+              </>
+            )}
+          </section>
+        )}
+
+        {analysis && analysis.missing.length > 0 && !busy && (
+          <div className="mt-4 rounded-md border border-alarm-400/40 bg-alarm-400/10 px-3.5 py-3" role="alert">
+            <p className="font-mono text-[9.5px] font-bold tracking-[0.14em] text-alarm-400">OPERACIÓN BLOQUEADA · DATOS MÍNIMOS PENDIENTES</p>
+            <ul className="mt-1.5 grid gap-1 text-[12.5px] leading-snug text-alarm-400">
+              {analysis.missing.map((item) => (
+                <li key={item}>• {item}</li>
+              ))}
+            </ul>
+          </div>
+        )}
+
         {error && <div className="mt-3 rounded-md border border-alarm-400/40 bg-alarm-400/10 px-3.5 py-2.5 text-[13px] font-medium text-alarm-400">{error}</div>}
+
+        {successFlash && (
+          <div className="plan-in mt-3 flex items-center gap-2 rounded-md border border-go-600/50 bg-go-600/10 px-3.5 py-2.5 text-[12.5px] font-medium text-go-400" role="status">
+            <IconCheck className="shrink-0" /> {successFlash}
+          </div>
+        )}
 
         <div className="mt-4 border-t border-ink-700 pt-4">
           <p className="mono-label">Ejemplos rápidos</p>
@@ -348,8 +521,19 @@ export function Console({
             {phrase.trim() ? `${phrase.trim().length} CARACTERES` : "PENDIENTE DE INSTRUCCIÓN"}
             <span className="ml-3 hidden sm:inline">CTRL + ENTER PARA PROGRAMAR</span>
           </div>
-          <button type="submit" disabled={busy} className="btn-press flex w-full items-center justify-center gap-2 rounded-md bg-safety-500 px-5 py-2.5 font-mono text-[11px] font-bold tracking-[0.12em] text-white hover:bg-safety-400 disabled:cursor-wait disabled:opacity-60 sm:w-auto">
-            {busy ? <><span className="size-3.5 animate-spin rounded-full border-2 border-white/30 border-t-white" /> GENERANDO</> : <><IconSpark /> GENERAR CRONOGRAMA</>}
+          <button
+            type="submit"
+            disabled={busy || blocked}
+            title={blocked && analysis ? analysis.missing.join(" ") : undefined}
+            className="btn-press flex w-full items-center justify-center gap-2 rounded-md bg-safety-500 px-5 py-2.5 font-mono text-[11px] font-bold tracking-[0.12em] text-white hover:bg-safety-400 disabled:cursor-not-allowed disabled:opacity-50 sm:w-auto"
+          >
+            {busy ? (
+              <><span className="size-3.5 animate-spin rounded-full border-2 border-white/30 border-t-white" /> GENERANDO</>
+            ) : blocked ? (
+              <><IconZap /> COMPLETA LOS DATOS MÍNIMOS</>
+            ) : (
+              <><IconSpark /> GENERAR CRONOGRAMA</>
+            )}
           </button>
         </div>
       </form>
@@ -379,11 +563,42 @@ export function Console({
             {live.originAddress && <Entity label="Dirección origen" value={live.originAddress} />}
             <Entity label="Destino" value={live.destination} />
             {live.destinationAddress && <Entity label="Dirección destino" value={live.destinationAddress} />}
+            {analysis && analysis.addresses.length > 0 && (
+              <Entity label="Direcciones" value={analysis.addresses.join(" · ")} />
+            )}
+            {analysis && analysis.matchedByAddress.length > 0 && (
+              <Entity
+                label="Empresa por dirección"
+                value={<span className="inline-flex items-center gap-1.5 text-go-400"><IconCheck className="text-xs" /> {analysis.matchedByAddress.map((item) => item.company.name).join(", ")}</span>}
+              />
+            )}
             <Entity label="Recolección" value={fmtDateTime(live.pickupAt)} warn={!live.explicitDate} />
-            <Entity label="Carga" value={`${live.quantity} ${live.unit} · ${live.cargoLabel}`} />
+            <Entity label="Material" value={analysis?.cargoLabel ?? live.cargoLabel} warn={!analysis?.cargoLabel} />
+            <Entity label="Cantidad / peso" value={analysis?.quantityText ?? `${live.quantity} ${live.unit}`} warn={!analysis?.quantityText} />
             <Entity label="Unidad" value={<span className="inline-flex items-center gap-1.5"><IconTruck className="text-safety-300" /> {live.vehicle}</span>} />
             {live.priority === "urgente" && <Entity label="Prioridad" value={<span className="inline-flex items-center gap-1 text-alarm-400"><IconZap /> Urgente</span>} />}
             {live.refrigerated && <Entity label="Control térmico" value={<span className="inline-flex items-center gap-1 text-cyanx-400"><IconSnow /> Cadena de frío</span>} />}
+
+            {analysis && (
+              <div className="mt-3 rounded-md border border-ink-600 bg-ink-950 p-3">
+                <p className="mono-label">Requisitos mínimos de la operación</p>
+                <ul className="mt-2 grid gap-1.5">
+                  {[
+                    { ok: Boolean(analysis.originCompany || analysis.addresses.length > 0), label: "Punto de recogida (empresa o dirección)" },
+                    { ok: analysis.unknownCompanies.length === 0, label: "Empresas registradas" },
+                    { ok: Boolean(analysis.cargoLabel), label: "Tipo de material" },
+                    { ok: Boolean(analysis.quantityText), label: "Cantidad o peso" },
+                  ].map((row) => (
+                    <li key={row.label} className="flex items-center gap-2 text-[12px]">
+                      <span className={`flex size-4 shrink-0 items-center justify-center rounded-full text-[9px] font-bold ${row.ok ? "bg-go-600/20 text-go-400" : "bg-alarm-400/15 text-alarm-400"}`}>
+                        {row.ok ? "✓" : "!"}
+                      </span>
+                      <span className={row.ok ? "text-fog-200" : "text-alarm-400"}>{row.label}</span>
+                    </li>
+                  ))}
+                </ul>
+              </div>
+            )}
           </div>
         ) : (
           <div className="flex min-h-[285px] flex-col justify-center py-6">
@@ -393,6 +608,37 @@ export function Console({
           </div>
         )}
       </aside>
+
+      {modalFor && (
+        <CompanyModal
+          suggestedName={modalFor.name}
+          suggestedCity={modalFor.city}
+          suggestedAddress={modalFor.address}
+          market={market}
+          onClose={() => setModalFor(null)}
+          onSaved={(company) => {
+            onCompanyCreated(company);
+            setModalFor(null);
+            setError(null);
+            setSuccessFlash(`«${company.name}» registrada con su dirección: la operación ya puede generarse.`);
+          }}
+        />
+      )}
+
+      {materialModal && (
+        <MaterialModal
+          suggestedLabel={materialModal.label}
+          onClose={() => setMaterialModal(null)}
+          onSaved={(materials) => {
+            setExtraMaterials(materials.filter((item) => item.custom));
+            setMaterialModal(null);
+            setError(null);
+            if (materialModal.label) {
+              setSuccessFlash(`«${materialModal.label}» registrado como tipo de material: la operación ya puede generarse.`);
+            }
+          }}
+        />
+      )}
     </div>
   );
 }

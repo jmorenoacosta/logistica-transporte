@@ -23,6 +23,14 @@ const SEED_USERS = [
   { username: "hector", name: "Héctor Zamora", role: "conductor", pin: "1008", vehicle: "Camión 3.5 t caja seca", plate: "MX-367-641" },
 ];
 
+const SEED_COMPANIES = [
+  { name: "TecnoNorte", normalized: "tecnonorte", address: "Av. Industria 120", city: "Querétaro", cityCode: "QRO", country: "MX" },
+  { name: "FarmaCentral", normalized: "farmacentral", address: "Calz. de Guadalupe 45", city: "Ciudad de México", cityCode: "CDMX", country: "MX" },
+  { name: "AgroValle", normalized: "agrovalle", address: "Cra 30 #10-20", city: "Guadalajara", cityCode: "GDL", country: "MX" },
+  { name: "Industrias del Norte", normalized: "industrias del norte", address: "Blvd. Díaz Ordaz 88", city: "Monterrey", cityCode: "MTY", country: "MX" },
+  { name: "Cementos del Golfo", normalized: "cementos del golfo", address: "Carretera a Veracruz km 12", city: "Puebla", cityCode: "PUE", country: "MX" },
+];
+
 async function run(): Promise<void> {
   await db.execute(sql`
     CREATE TABLE IF NOT EXISTS shipments (
@@ -117,6 +125,13 @@ async function run(): Promise<void> {
     );
   }
   await db.execute(sql`INSERT INTO settings (key, value) VALUES ('country', 'MX') ON CONFLICT (key) DO NOTHING`);
+  for (const c of SEED_COMPANIES) {
+    await db.execute(
+      sql`INSERT INTO companies (id, name, normalized_name, address, city, city_code, country, active)
+          VALUES (gen_random_uuid(), ${c.name}, ${c.normalized}, ${c.address}, ${c.city}, ${c.cityCode}, ${c.country}, true)
+          ON CONFLICT (country, normalized_name) DO NOTHING`,
+    );
+  }
   for (const [k, v] of Object.entries(DEFAULT_PARAMS)) {
     await db.execute(sql`INSERT INTO settings (key, value) VALUES (${k}, ${String(v)}) ON CONFLICT (key) DO NOTHING`);
   }

@@ -8,6 +8,7 @@ import {
   isCountryCode,
   type CountryCode,
   type CountryMarket,
+  type MaterialType,
   type PlanParams,
 } from "@/lib/planner";
 
@@ -72,3 +73,29 @@ export async function saveMarket(country: string, applyDefaults = false): Promis
 /** Semilla de compatibilidad: México por defecto si nunca se configuró un país. */
 export const DEFAULT_COUNTRY: CountryCode = "MX";
 export const FALLBACK_PARAMS = DEFAULT_PARAMS;
+
+const MATERIALS_KEY = "materialTypes";
+
+/** Tipos de material agregados dinámicamente (además del catálogo base). */
+export async function loadCustomMaterials(): Promise<MaterialType[]> {
+  const row = (await loadRows()).find((r) => r.key === MATERIALS_KEY);
+  if (!row?.value) return [];
+  try {
+    const parsed: unknown = JSON.parse(row.value);
+    if (!Array.isArray(parsed)) return [];
+    return parsed.filter(
+      (item): item is MaterialType =>
+        Boolean(item) && typeof (item as { label?: unknown }).label === "string" && Array.isArray((item as { keywords?: unknown }).keywords),
+    );
+  } catch {
+    return [];
+  }
+}
+
+export async function saveCustomMaterials(list: MaterialType[]): Promise<void> {
+  const value = JSON.stringify(list);
+  await db
+    .insert(settings)
+    .values({ key: MATERIALS_KEY, value })
+    .onConflictDoUpdate({ target: settings.key, set: { value, updatedAt: new Date() } });
+}

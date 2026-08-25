@@ -4,7 +4,7 @@ import { db } from "@/db";
 import { companies } from "@/db/schema";
 import { getSessionUser } from "@/lib/auth";
 import { normalizeCompanyName, resolveCompanyCity } from "@/lib/company";
-import { getCountryMarket, isCountryCode } from "@/lib/planner";
+import { getCountryMarket, isCountryCode, matchCompanyByAddress } from "@/lib/planner";
 
 function toDTO(row: typeof companies.$inferSelect) {
   return { ...row, createdAt: row.createdAt.toISOString() };
@@ -68,6 +68,33 @@ export async function POST(req: Request) {
     .limit(1);
   if (existing) {
     return NextResponse.json({ error: "Esta empresa ya existe en el directorio.", company: toDTO(existing) }, { status: 409 });
+  }
+
+  // Validación por dirección: si la dirección ya pertenece a una empresa del
+  // directorio, no se duplica — se reutiliza la ficha existente.
+  const sameCountry = await db
+    .select()
+    .from(companies)
+    .where(and(eq(companies.country, country), eq(companies.active, true)));
+  const addressOwner = matchCompanyByAddress(
+    address,
+    sameCountry.map((row) => ({
+      id: row.id,
+      name: row.name,
+      address: row.address,
+      city: row.city,
+      cityCode: row.cityCode,
+      country: row.country,
+    })),
+  );
+  if (addressOwner) {
+    const ownerRow = sameCountry.find((row) => row.id === addressOwner.id);
+    if (ownerRow) {
+      return NextResponse.json(
+        { error: `Esta dirección ya pertenece a «${ownerRow.name}». Se asocia la ficha existente.`, company: toDTO(ownerRow) },
+        { status: 409 },
+      );
+    }
   }
 
   const [company] = await db
