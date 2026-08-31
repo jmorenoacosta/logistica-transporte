@@ -3,26 +3,10 @@
 import { useState } from "react";
 import type { ShipmentDTO } from "@/lib/types";
 import { fmtDateTime, fmtMoney, relTime } from "@/lib/format";
+import { hasDelivery } from "@/lib/format";
 import { Timeline } from "./Timeline";
+import { STATUS_META, TASK_STATUSES, statusMeta, toTaskStatus, type TaskStatus } from "@/lib/status";
 import { IconArrow, IconBox, IconChevron, IconTrash, IconTruck, IconZap } from "./icons";
-
-const STATUS_META: Record<string, { label: string; cls: string; bar: string }> = {
-  programado: {
-    label: "PROGRAMADO",
-    cls: "border-amberx-400/40 bg-amberx-400/10 text-amberx-400",
-    bar: "bg-amberx-400",
-  },
-  en_ruta: {
-    label: "EN RUTA",
-    cls: "border-cyanx-400/40 bg-cyanx-400/10 text-cyanx-400",
-    bar: "bg-cyanx-400",
-  },
-  completado: {
-    label: "ENTREGADO",
-    cls: "border-go-600/50 bg-go-600/10 text-go-400",
-    bar: "bg-go-400",
-  },
-};
 
 function Skeleton() {
   return (
@@ -62,10 +46,15 @@ export function Operations({
     );
   }
 
-  async function advance(id: string) {
+  /** La torre también puede cerrar o cancelar una tarea. */
+  async function changeStatus(id: string, status: TaskStatus) {
     setBusyId(id);
     try {
-      const res = await fetch(`/api/shipments/${id}`, { method: "PATCH" });
+      const res = await fetch(`/api/shipments/${id}`, {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ status }),
+      });
       const data = await res.json();
       if (res.ok) onUpdate(data.shipment as ShipmentDTO);
     } finally {
@@ -76,7 +65,7 @@ export function Operations({
   return (
     <div className="grid gap-3">
       {shipments.map((s) => {
-        const meta = STATUS_META[s.status] ?? STATUS_META.programado;
+        const meta = statusMeta(s.status);
         const done = s.steps.filter((st) => st.status === "completado").length;
         const progress = s.steps.length ? Math.round((done / s.steps.length) * 100) : 0;
         const open = expanded === s.id;
@@ -91,7 +80,7 @@ export function Operations({
               <div className="min-w-0">
                 <div className="flex flex-wrap items-center gap-2.5">
                   <span className="font-mono text-sm font-bold tracking-wider text-safety-400">{s.code}</span>
-                  <span className={`rounded-sm border px-2 py-0.5 font-mono text-[9.5px] font-semibold tracking-[0.14em] ${meta.cls}`}>
+                  <span className={`rounded-sm border px-2 py-0.5 font-mono text-[9.5px] font-semibold tracking-[0.14em] ${meta.badge}`}>
                     {meta.label}
                   </span>
                   {s.priority === "urgente" && (
@@ -102,7 +91,20 @@ export function Operations({
                 </div>
                 <div className="mt-1 flex min-w-0 items-center gap-2 font-display text-lg font-semibold tracking-wide text-fog-100">
                   <span className="min-w-0 truncate">
-                    {s.origin} <IconArrow className="mx-1 inline text-safety-500" /> {s.destination}
+                    {s.items && s.items.length > 1 && (
+                      <span className="mr-1.5 rounded bg-safety-500/15 px-1.5 py-0.5 font-mono text-[8.5px] tracking-[0.08em] text-safety-300">
+                        {s.items.length} MATERIALES
+                      </span>
+                    )}
+                    {s.origin}
+                    {hasDelivery(s) ? (
+                      <>
+                        {" "}
+                        <IconArrow className="mx-1 inline text-safety-500" /> {s.destination}
+                      </>
+                    ) : (
+                      <span className="ml-1 font-mono text-[10px] tracking-[0.1em] text-fog-500">· SOLO RECOGIDA</span>
+                    )}
                   </span>
                 </div>
                 <div className="mt-1 flex items-center gap-2 font-mono text-[10.5px] text-fog-500">
@@ -116,7 +118,7 @@ export function Operations({
                   <span className="whitespace-nowrap font-mono text-[10px] text-fog-400">{fmtDateTime(s.pickupAt)} h</span>
                   <span className="whitespace-nowrap font-mono text-[10px] font-semibold text-fog-100">{fmtMoney(s.costMxn)}</span>
                   <span className="h-1.5 min-w-0 flex-1 overflow-hidden rounded-full bg-ink-700">
-                    <span className={`block h-full rounded-full ${meta.bar}`} style={{ width: `${progress}%` }} />
+                    <span className={`block h-full rounded-full ${meta.dot}`} style={{ width: `${progress}%` }} />
                   </span>
                 </div>
               </div>
@@ -139,7 +141,7 @@ export function Operations({
                   </span>
                 </div>
                 <div className="mt-1.5 h-1.5 overflow-hidden rounded-full bg-ink-700">
-                  <div className={`h-full rounded-full ${meta.bar} transition-all duration-500`} style={{ width: `${progress}%` }} />
+                  <div className={`h-full rounded-full ${meta.dot} transition-all duration-500`} style={{ width: `${progress}%` }} />
                 </div>
               </div>
 
@@ -175,20 +177,16 @@ export function Operations({
                       </div>
 
                       <div className="mt-3 flex flex-wrap gap-2">
-                        {s.status !== "completado" && (
+                        {TASK_STATUSES.filter((option) => option !== toTaskStatus(s.status)).map((option) => (
                           <button
-                            onClick={() => advance(s.id)}
+                            key={option}
+                            onClick={() => changeStatus(s.id, option)}
                             disabled={busyId === s.id}
-                            className="btn-press flex items-center gap-2 rounded-md bg-safety-500 px-4 py-2.5 font-mono text-[11px] font-bold tracking-[0.14em] text-ink-950 hover:bg-safety-400 disabled:opacity-60"
+                            className="btn-press rounded-md border border-ink-500 px-3.5 py-2 font-mono text-[10px] font-bold tracking-[0.12em] text-fog-200 hover:border-safety-600 hover:text-safety-300 disabled:opacity-60"
                           >
-                            {busyId === s.id ? (
-                              <span className="size-3 animate-spin rounded-full border-2 border-ink-950/30 border-t-ink-950" />
-                            ) : (
-                              <IconArrow />
-                            )}
-                            AVANZAR ETAPA
+                            {STATUS_META[option].short}
                           </button>
-                        )}
+                        ))}
                         {confirming === s.id ? (
                           <button
                             onClick={() => {

@@ -1,6 +1,7 @@
 import { sql } from "drizzle-orm";
 import { db } from "@/db";
 import { hashPin } from "@/lib/pin";
+import { DEFAULT_MATERIALS, normalizeMaterial } from "@/lib/materials";
 import { DEFAULT_PARAMS } from "@/lib/planner";
 
 /**
@@ -21,14 +22,6 @@ const SEED_USERS = [
   { username: "ivan", name: "Iván Delgado", role: "conductor", pin: "1006", vehicle: "Sprinter de carga 1.5 t", plate: "MX-604-172" },
   { username: "paola", name: "Paola Cruz", role: "conductor", pin: "1007", vehicle: "Camión refrigerado 5 t", plate: "MX-480-356" },
   { username: "hector", name: "Héctor Zamora", role: "conductor", pin: "1008", vehicle: "Camión 3.5 t caja seca", plate: "MX-367-641" },
-];
-
-const SEED_COMPANIES = [
-  { name: "TecnoNorte", normalized: "tecnonorte", address: "Av. Industria 120", city: "Querétaro", cityCode: "QRO", country: "MX" },
-  { name: "FarmaCentral", normalized: "farmacentral", address: "Calz. de Guadalupe 45", city: "Ciudad de México", cityCode: "CDMX", country: "MX" },
-  { name: "AgroValle", normalized: "agrovalle", address: "Cra 30 #10-20", city: "Guadalajara", cityCode: "GDL", country: "MX" },
-  { name: "Industrias del Norte", normalized: "industrias del norte", address: "Blvd. Díaz Ordaz 88", city: "Monterrey", cityCode: "MTY", country: "MX" },
-  { name: "Cementos del Golfo", normalized: "cementos del golfo", address: "Carretera a Veracruz km 12", city: "Puebla", cityCode: "PUE", country: "MX" },
 ];
 
 async function run(): Promise<void> {
@@ -63,6 +56,11 @@ async function run(): Promise<void> {
   await db.execute(sql`ALTER TABLE shipments ADD COLUMN IF NOT EXISTS origin_address text`);
   await db.execute(sql`ALTER TABLE shipments ADD COLUMN IF NOT EXISTS destination_company text`);
   await db.execute(sql`ALTER TABLE shipments ADD COLUMN IF NOT EXISTS destination_address text`);
+  await db.execute(sql`ALTER TABLE shipments ADD COLUMN IF NOT EXISTS origin_district text`);
+  // Modelo de estados simplificado: en_camino · completado · cancelado.
+  await db.execute(sql`UPDATE shipments SET status = 'programada' WHERE status = 'programado'`);
+  await db.execute(sql`UPDATE shipments SET status = 'en_camino' WHERE status = 'en_ruta'`);
+  await db.execute(sql`ALTER TABLE shipments ADD COLUMN IF NOT EXISTS destination_district text`);
   await db.execute(sql`
     CREATE TABLE IF NOT EXISTS schedule_steps (
       id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
@@ -75,6 +73,17 @@ async function run(): Promise<void> {
       duration_min integer NOT NULL DEFAULT 30,
       icon text NOT NULL DEFAULT 'box',
       status text NOT NULL DEFAULT 'pendiente'
+    )`);
+  await db.execute(sql`
+    CREATE TABLE IF NOT EXISTS shipment_items (
+      id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+      shipment_id uuid NOT NULL REFERENCES shipments(id) ON DELETE CASCADE,
+      order_index integer NOT NULL DEFAULT 1,
+      label text NOT NULL,
+      quantity integer NOT NULL DEFAULT 1,
+      unit text NOT NULL DEFAULT 'pallets',
+      refrigerated boolean NOT NULL DEFAULT false,
+      heavy boolean NOT NULL DEFAULT false
     )`);
   await db.execute(sql`
     CREATE TABLE IF NOT EXISTS companies (
@@ -90,7 +99,27 @@ async function run(): Promise<void> {
       active boolean NOT NULL DEFAULT true,
       created_at timestamp NOT NULL DEFAULT now()
     )`);
+  await db.execute(sql`ALTER TABLE companies ADD COLUMN IF NOT EXISTS district text NOT NULL DEFAULT ''`);
   await db.execute(sql`CREATE UNIQUE INDEX IF NOT EXISTS companies_country_normalized_name_idx ON companies(country, normalized_name)`);
+  await db.execute(sql`
+    CREATE TABLE IF NOT EXISTS materials (
+      id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+      label text NOT NULL,
+      normalized_label text NOT NULL UNIQUE,
+      keywords text NOT NULL DEFAULT '',
+      refrigerated boolean NOT NULL DEFAULT false,
+      heavy boolean NOT NULL DEFAULT false,
+      sort_index integer NOT NULL DEFAULT 100,
+      active boolean NOT NULL DEFAULT true,
+      created_at timestamp NOT NULL DEFAULT now()
+    )`);
+  for (const m of DEFAULT_MATERIALS) {
+    await db.execute(
+      sql`INSERT INTO materials (id, label, normalized_label, keywords, refrigerated, heavy, sort_index, active)
+          VALUES (gen_random_uuid(), ${m.label}, ${normalizeMaterial(m.label)}, ${m.keywords.join(",")}, ${m.refrigerated}, ${m.heavy}, ${m.sortIndex}, true)
+          ON CONFLICT (normalized_label) DO NOTHING`,
+    );
+  }
   await db.execute(sql`
     CREATE TABLE IF NOT EXISTS users (
       id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
@@ -119,19 +148,18 @@ async function run(): Promise<void> {
 
   for (const r of SEED_USERS) {
     await db.execute(
+      // Ojo con el orden: las columnas son (plate, vehicle), no al revés.
       sql`INSERT INTO users (id, username, name, role, pin_hash, plate, vehicle, active)
-          VALUES (gen_random_uuid(), ${r.username}, ${r.name}, ${r.role}, ${hashPin(r.pin, r.username)}, ${r.vehicle}, ${r.plate}, true)
+          VALUES (gen_random_uuid(), ${r.username}, ${r.name}, ${r.role}, ${hashPin(r.pin, r.username)}, ${r.plate}, ${r.vehicle}, true)
           ON CONFLICT (username) DO NOTHING`,
     );
   }
+  // Repara registros previos donde plate y vehicle quedaron intercambiados.
+  await db.execute(sql`
+    UPDATE users SET plate = vehicle, vehicle = plate
+    WHERE role = 'conductor' AND vehicle ~ '^[A-Z]{2}-[0-9]{3}-[0-9]{3}$'`);
+
   await db.execute(sql`INSERT INTO settings (key, value) VALUES ('country', 'MX') ON CONFLICT (key) DO NOTHING`);
-  for (const c of SEED_COMPANIES) {
-    await db.execute(
-      sql`INSERT INTO companies (id, name, normalized_name, address, city, city_code, country, active)
-          VALUES (gen_random_uuid(), ${c.name}, ${c.normalized}, ${c.address}, ${c.city}, ${c.cityCode}, ${c.country}, true)
-          ON CONFLICT (country, normalized_name) DO NOTHING`,
-    );
-  }
   for (const [k, v] of Object.entries(DEFAULT_PARAMS)) {
     await db.execute(sql`INSERT INTO settings (key, value) VALUES (${k}, ${String(v)}) ON CONFLICT (key) DO NOTHING`);
   }

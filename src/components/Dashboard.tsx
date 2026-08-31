@@ -3,6 +3,8 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
 import type { PlanResponse, ShipmentDTO } from "@/lib/types";
 import type { CompanyLocation, CountryMarket } from "@/lib/planner";
+import { DEFAULT_MATERIALS, type MaterialRule } from "@/lib/materials";
+import type { MaterialDTO } from "@/lib/materials-service";
 import { fmtNum, fmtTime } from "@/lib/format";
 import { Console } from "./Console";
 import { PlanPreview } from "./PlanPreview";
@@ -45,6 +47,7 @@ export function Dashboard() {
   const [loadedAt, setLoadedAt] = useState<string | null>(null);
   const [market, setMarket] = useState<CountryMarket | null>(null);
   const [companies, setCompanies] = useState<CompanyLocation[]>([]);
+  const [materials, setMaterials] = useState<MaterialRule[]>(DEFAULT_MATERIALS);
   const [netError, setNetError] = useState(false);
 
   const load = useCallback(async () => {
@@ -53,9 +56,26 @@ export function Dashboard() {
       if (!shipmentsRes.ok || !settingsRes.ok) throw new Error("No se pudieron cargar los datos operativos.");
       const [data, settingsData] = await Promise.all([shipmentsRes.json(), settingsRes.json()]);
       const nextMarket = settingsData.market as CountryMarket;
-      const companiesRes = await fetch(`/api/companies?country=${encodeURIComponent(nextMarket.code)}`);
+      const [companiesRes, materialsRes] = await Promise.all([
+        fetch(`/api/companies?country=${encodeURIComponent(nextMarket.code)}`),
+        fetch("/api/materials"),
+      ]);
       if (!companiesRes.ok) throw new Error("No se pudo cargar el directorio de empresas.");
       const companiesData = await companiesRes.json();
+
+      // El catálogo de materiales alimenta la interpretación en vivo.
+      if (materialsRes.ok) {
+        const materialsData = await materialsRes.json();
+        const list = (materialsData.materials as MaterialDTO[]).map((item) => ({
+          id: item.id,
+          label: item.label,
+          keywords: item.keywords,
+          refrigerated: item.refrigerated,
+          heavy: item.heavy,
+          sortIndex: item.sortIndex,
+        }));
+        if (list.length) setMaterials(list);
+      }
       setShipments(data.shipments as ShipmentDTO[]);
       setMarket(nextMarket);
       setCompanies(companiesData.companies as CompanyLocation[]);
@@ -74,7 +94,7 @@ export function Dashboard() {
     const list = shipments ?? [];
     return {
       total: list.length,
-      enRuta: list.filter((s) => s.status === "en_ruta").length,
+      enRuta: list.filter((s) => s.status === "en_camino").length,
       km: list.reduce((acc, s) => acc + s.distanceKm, 0),
       completion: list.length ? Math.round((list.filter((s) => s.status === "completado").length / list.length) * 100) : 100,
     };
@@ -135,6 +155,12 @@ export function Dashboard() {
           <Console
             market={market}
             companies={companies}
+            materials={materials}
+            onMaterialCreated={(material) =>
+              setMaterials((prev) =>
+                prev.some((item) => item.id === material.id) ? prev : [...prev, material],
+              )
+            }
             onCompanyCreated={(company) => setCompanies((prev) => (prev.some((item) => item.id === company.id) ? prev : [...prev, company]))}
             onPlanned={(p) => {
               setPlan(p);

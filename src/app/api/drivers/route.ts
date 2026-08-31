@@ -17,7 +17,7 @@ export async function GET() {
       plate: sql<string>`max(${shipments.plate})`,
       vehicle: sql<string>`max(${shipments.vehicle})`,
       total: count(),
-      activas: sql<number>`count(*) filter (where ${shipments.status} <> 'completado')::int`,
+      activas: sql<number>`count(*) filter (where ${shipments.status} in ('programada', 'en_camino'))::int`,
     })
     .from(shipments)
     .groupBy(shipments.driver)

@@ -1,6 +1,6 @@
 import { NextResponse } from "next/server";
 import { db } from "@/db";
-import { scheduleSteps, shipments } from "@/db/schema";
+import { scheduleSteps, shipmentItems, shipments } from "@/db/schema";
 import { desc, eq, inArray } from "drizzle-orm";
 import { getSessionUser } from "@/lib/auth";
 
@@ -21,6 +21,18 @@ export async function GET() {
     ? await db.select().from(scheduleSteps).where(inArray(scheduleSteps.shipmentId, rows.map((r) => r.id)))
     : [];
 
+  const items = rows.length
+    ? await db.select().from(shipmentItems).where(inArray(shipmentItems.shipmentId, rows.map((r) => r.id)))
+    : [];
+
+  const itemsByShipment = new Map<string, typeof items>();
+  for (const it of items) {
+    const list = itemsByShipment.get(it.shipmentId) ?? [];
+    list.push(it);
+    itemsByShipment.set(it.shipmentId, list);
+  }
+  for (const list of itemsByShipment.values()) list.sort((a, b) => a.orderIndex - b.orderIndex);
+
   const byShipment = new Map<string, typeof steps>();
   for (const s of steps) {
     const list = byShipment.get(s.shipmentId) ?? [];
@@ -31,6 +43,7 @@ export async function GET() {
 
   const out = rows.map((r) => ({
     ...r,
+    items: itemsByShipment.get(r.id) ?? [],
     steps: (byShipment.get(r.id) ?? []).map((s) => ({
       ...s,
       startsAt: s.startsAt.toISOString(),

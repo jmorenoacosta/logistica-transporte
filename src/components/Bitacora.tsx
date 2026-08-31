@@ -38,7 +38,14 @@ export function Bitacora({ shipments }: { shipments: ShipmentDTO[] | null }) {
         }
       }
       if (s.status === "completado") {
-        list.push({ t: new Date(s.deliveryAt), code: s.code, text: `Entregado en ${s.destination} · POD firmado`, kind: "done" });
+        list.push({
+          t: new Date(s.deliveryAt),
+          code: s.code,
+          text: s.destination?.trim()
+            ? `Entregado en ${s.destination} · POD firmado`
+            : `Recolección cerrada en ${s.origin} · evidencia firmada`,
+          kind: "done",
+        });
       }
     }
     return list.sort((a, b) => b.t.getTime() - a.t.getTime()).slice(0, 11);

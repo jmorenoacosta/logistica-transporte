@@ -4,6 +4,7 @@ import type { StepDTO } from "@/lib/types";
 import { fmtDate, fmtDur, fmtTime } from "@/lib/format";
 import { IconCheck, IconPin, STEP_ICONS } from "./icons";
 
+/** Cronograma de referencia de la tarea. Informativo: el avance se marca con el estado. */
 export function Timeline({ steps }: { steps: StepDTO[] }) {
   const currentIdx = steps.findIndex((s) => s.status !== "completado");
 
@@ -30,7 +31,7 @@ export function Timeline({ steps }: { steps: StepDTO[] }) {
                 done
                   ? "border-go-600 bg-go-600/15 text-go-400"
                   : active
-                    ? "dot-active border-safety-500 bg-safety-500/15 text-safety-400"
+                    ? "border-safety-500 bg-safety-500/15 text-safety-400"
                     : "border-ink-500 bg-ink-850 text-fog-500"
               }`}
             >
@@ -48,7 +49,7 @@ export function Timeline({ steps }: { steps: StepDTO[] }) {
                 </h4>
                 {active && (
                   <span className="rounded-sm bg-safety-500/15 px-1.5 py-0.5 font-mono text-[8.5px] font-semibold tracking-[0.16em] text-safety-400 sm:text-[9px]">
-                    EN CURSO
+                    SIGUIENTE
                   </span>
                 )}
               </div>

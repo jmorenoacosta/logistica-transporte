@@ -5,7 +5,7 @@ import type { CountryMarket } from "@/lib/planner";
 import type { CompanyDTO } from "@/lib/types";
 import { IconBox, IconCheck, IconPin, IconTrash } from "./icons";
 
-const emptyForm = { name: "", address: "", city: "", contactName: "", contactPhone: "" };
+const emptyForm = { name: "", address: "", district: "", city: "", contactName: "", contactPhone: "" };
 
 type FormData = typeof emptyForm;
 
@@ -43,7 +43,7 @@ export function CompanyDirectory({ market }: { market: CountryMarket | null }) {
   const visible = useMemo(() => {
     const needle = query.trim().toLowerCase();
     if (!needle) return companies ?? [];
-    return (companies ?? []).filter((company) => `${company.name} ${company.address} ${company.city}`.toLowerCase().includes(needle));
+    return (companies ?? []).filter((company) => `${company.name} ${company.address} ${company.district ?? ""} ${company.city}`.toLowerCase().includes(needle));
   }, [companies, query]);
 
   function openCreate() {
@@ -55,7 +55,14 @@ export function CompanyDirectory({ market }: { market: CountryMarket | null }) {
 
   function openEdit(company: CompanyDTO) {
     setEditing(company.id);
-    setForm({ name: company.name, address: company.address, city: company.cityCode, contactName: company.contactName ?? "", contactPhone: company.contactPhone ?? "" });
+    setForm({
+      name: company.name,
+      address: company.address,
+      district: company.district ?? "",
+      city: company.cityCode,
+      contactName: company.contactName ?? "",
+      contactPhone: company.contactPhone ?? "",
+    });
     setOpenForm(true);
     setMessage(null);
   }
@@ -140,6 +147,7 @@ export function CompanyDirectory({ market }: { market: CountryMarket | null }) {
               {market.cities.map((city) => <option key={city.code} value={city.code}>{city.name} · {city.code}</option>)}
             </select>
             <input value={form.address} onChange={(e) => setForm((p) => ({ ...p, address: e.target.value }))} placeholder="Dirección física, número y referencia" className="sm:col-span-2 rounded-md border border-ink-600 bg-ink-950 px-3 py-2 text-[12px] text-fog-100 placeholder:text-fog-500 focus:border-safety-500 focus:outline-none" />
+            <input value={form.district} onChange={(e) => setForm((p) => ({ ...p, district: e.target.value }))} placeholder="Barrio o colonia" className="rounded-md border border-ink-600 bg-ink-950 px-3 py-2 text-[12px] text-fog-100 placeholder:text-fog-500 focus:border-safety-500 focus:outline-none" />
             <input value={form.contactName} onChange={(e) => setForm((p) => ({ ...p, contactName: e.target.value }))} placeholder="Contacto (opcional)" className="rounded-md border border-ink-600 bg-ink-950 px-3 py-2 text-[12px] text-fog-100 placeholder:text-fog-500 focus:border-safety-500 focus:outline-none" />
             <input value={form.contactPhone} onChange={(e) => setForm((p) => ({ ...p, contactPhone: e.target.value }))} placeholder="Teléfono (opcional)" className="rounded-md border border-ink-600 bg-ink-950 px-3 py-2 text-[12px] text-fog-100 placeholder:text-fog-500 focus:border-safety-500 focus:outline-none" />
           </div>
@@ -168,7 +176,10 @@ export function CompanyDirectory({ market }: { market: CountryMarket | null }) {
               </span>
               <div className="min-w-0 flex-1">
                 <p className="truncate text-[13px] font-semibold text-fog-100">{company.name}</p>
-                <p className="mt-0.5 truncate text-[11px] text-fog-500">{company.address}</p>
+                <p className="mt-0.5 truncate text-[11px] text-fog-500">
+                  {company.address}
+                  {company.district && <span className="text-safety-300">{` · ${company.district}`}</span>}
+                </p>
                 <p className="mt-1 font-mono text-[9px] tracking-[0.1em] text-safety-300">{company.city} · {company.cityCode}{company.contactName ? ` · ${company.contactName}` : ""}</p>
               </div>
               <div className="flex gap-2">

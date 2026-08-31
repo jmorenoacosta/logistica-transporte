@@ -48,3 +48,11 @@ export function relTime(d: Date | string): string {
 export function fmtNum(n: number): string {
   return new Intl.NumberFormat("es-MX").format(n);
 }
+
+/**
+ * La aplicación agenda servicios de recogida: la entrega es opcional.
+ * Cuando no se indicó destino, la orden es un servicio en un único punto.
+ */
+export function hasDelivery(s: { destination?: string | null }): boolean {
+  return Boolean(s.destination && s.destination.trim());
+}

@@ -4,6 +4,9 @@
  * Los parámetros operativos (velocidades, costos) vienen de Configuración del sistema.
  */
 
+import { describeItems, detectCargo, detectCargoItems, detectQuantity, type CargoItem } from "@/lib/extraction";
+import { DEFAULT_MATERIALS, type MaterialRule } from "@/lib/materials";
+
 export interface City {
   name: string;
   code: string;
@@ -135,64 +138,11 @@ export function getCitiesForCountry(code: string | null | undefined): City[] {
   return getCountryMarket(code).cities;
 }
 
-export interface MaterialType {
-  label: string;
-  /** Palabras clave ya normalizadas (minúsculas, sin acentos). */
-  keywords: string[];
-  ref?: boolean;
-  heavy?: boolean;
-  /** true cuando el tipo fue agregado dinámicamente desde Configuración o la consola. */
-  custom?: boolean;
-}
-
-const CARGO: { rx: RegExp; label: string; ref?: boolean; heavy?: boolean }[] = [
-  { rx: /electronic|electronica|electrodomestic|telefon|computador/, label: "Electrónicos" },
-  { rx: /alimento|perecedero|comida|fruta|verdura|lacteo|carne|pescado/, label: "Alimentos perecederos", ref: true },
-  { rx: /medicamento|farmaceutic|farma|vacuna|medicina/, label: "Farma / medicamentos", ref: true },
-  { rx: /textil|ropa|tela|prenda|calzado/, label: "Textil y confección" },
-  { rx: /maquinaria|equipo pesado|industrial/, label: "Maquinaria industrial", heavy: true },
-  { rx: /quimic|solvente|pintura|resina/, label: "Químicos controlados" },
-  { rx: /mueble|madera|colchon/, label: "Muebles y madera" },
-  { rx: /autoparte|repuesto|refaccion|motor|llanta/, label: "Autopartes" },
-  { rx: /bebida|refresco|cerveza|vino|agua embotellada/, label: "Bebidas" },
-  { rx: /cemento|acero|construccion|varilla|material/, label: "Materiales de construcción", heavy: true },
-  { rx: /grano|agricol|semilla|cafe|maiz|fertilizante/, label: "Granel agrícola" },
-];
-
-export const BUILTIN_MATERIALS: MaterialType[] = CARGO.map((item) => ({
-  label: item.label,
-  keywords: [],
-  ref: item.ref,
-  heavy: item.heavy,
-}));
-
-function keywordHit(n: string, keyword: string): boolean {
-  const k = norm(keyword);
-  if (!k) return false;
-  const esc = k.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-  if (k.length <= 3) return new RegExp(`(^|[^a-z0-9])${esc}($|[^a-z0-9])`).test(n);
-  return n.includes(k);
-}
-
 /**
- * Detecta el tipo de material: primero los catálogos base y luego los tipos
- * agregados dinámicamente (por etiqueta o palabras clave).
+ * El catálogo de materiales y el parseo de cantidad viven en `@/lib/extraction`
+ * para que la consola, la API y la auditoría de requisitos usen exactamente
+ * las mismas reglas.
  */
-export function detectMaterial(
-  normalizedPhrase: string,
-  extraMaterials: MaterialType[] = [],
-): MaterialType | null {
-  const builtin = CARGO.find((item) => item.rx.test(normalizedPhrase));
-  if (builtin) {
-    return BUILTIN_MATERIALS.find((item) => item.label === builtin.label) ?? null;
-  }
-  for (const material of extraMaterials) {
-    const label = norm(material.label);
-    if (label.length >= 3 && keywordHit(normalizedPhrase, label)) return material;
-    if (material.keywords.some((keyword) => keywordHit(normalizedPhrase, keyword))) return material;
-  }
-  return null;
-}
 
 const WEEKDAYS = ["domingo", "lunes", "martes", "miercoles", "jueves", "viernes", "sabado"];
 const MONTHS = [
@@ -248,6 +198,8 @@ export interface CompanyLocation {
   id: string;
   name: string;
   address: string;
+  /** Barrio o colonia asociada a la dirección. */
+  district?: string;
   city: string;
   cityCode: string;
   country: string;
@@ -262,8 +214,10 @@ export interface Interpretation {
   origin: string;
   originCompany?: string;
   originAddress?: string;
+  originDistrict?: string;
   destinationCompany?: string;
   destinationAddress?: string;
+  destinationDistrict?: string;
   originCode: string;
   destination: string;
   destCode: string;
@@ -272,7 +226,13 @@ export interface Interpretation {
   explicitTime: boolean;
   quantity: number;
   unit: string;
+  /** Todas las líneas de carga de la tarea. */
+  items: CargoItem[];
+  /** true si la cantidad o el peso fue indicado por el usuario, no asumido. */
+  qtyExplicit: boolean;
   cargoLabel: string;
+  /** true si el tipo de material fue reconocido en la frase. */
+  cargoExplicit: boolean;
   refrigerated: boolean;
   priority: "estandar" | "urgente";
   vehicle: string;
@@ -291,7 +251,7 @@ export function tryInterpret(
   market: CountryMarket = COUNTRY_MARKETS.MX,
   companies: CompanyLocation[] = [],
   selections: CompanySelections = {},
-  extraMaterials: MaterialType[] = [],
+  materials: MaterialRule[] = DEFAULT_MATERIALS,
 ): Interpretation | null {
   const phrase = rawPhrase.trim();
   const n = norm(phrase);
@@ -312,28 +272,18 @@ export function tryInterpret(
   }
   mentions.sort((a, b) => a.idx - b.idx);
 
-  // Empresas conocidas: el nombre se reconoce antes de interpretar dirección libre,
-  // y una dirección escrita se valida contra el directorio para asociar la ficha existente.
+  // Empresas conocidas: el nombre se reconoce antes de interpretar dirección libre.
   const companyMentions: { company: CompanyLocation; idx: number; role: "pick" | "drop" | null }[] = [];
-  const roleAt = (idx: number): "pick" | "drop" | null => {
-    const window = n.slice(Math.max(0, idx - 80), idx);
-    if (/(entregar|entrega|entregue|destino|hacia|llevar|trasladar|hasta|con destino)/.test(window)) return "drop";
-    if (/(recoger|recolectar|colectar|retirar|pickup|recolecc|carga|salir|desde|origen)/.test(window)) return "pick";
-    return null;
-  };
-
   for (const company of companies) {
     const idx = matchWord(n, norm(company.name));
-    if (idx >= 0) companyMentions.push({ company, idx, role: roleAt(idx) });
-  }
-
-  for (const span of extractAddressSpans(phrase)) {
-    const byAddress = matchCompanyByAddress(span.text, companies);
-    if (byAddress && !companyMentions.some((m) => m.company.id === byAddress.id)) {
-      companyMentions.push({ company: byAddress, idx: span.start, role: roleAt(span.start) });
+    if (idx >= 0) {
+      const window = n.slice(Math.max(0, idx - 80), idx);
+      let role: "pick" | "drop" | null = null;
+      if (/(entregar|entrega|entregue|destino|hacia|llevar|trasladar|hasta|con destino)/.test(window)) role = "drop";
+      else if (/(recoger|recolectar|colectar|retirar|pickup|recolecc|carga|salir|desde|origen)/.test(window)) role = "pick";
+      companyMentions.push({ company, idx, role });
     }
   }
-
   companyMentions.sort((a, b) => a.idx - b.idx);
   const companyPick = companyMentions.find((m) => m.role === "pick")?.company ?? null;
   const companyDrop = companyMentions.find((m) => m.role === "drop")?.company ?? null;
@@ -365,41 +315,67 @@ export function tryInterpret(
   // Captura de direcciones libres ("…en Av. Reforma 123…")
   const cleanCap = (s: string) =>
     s
-      .replace(/\s+(pasado\s+mañana|pasado|y|el|la|los|las|mañana|hoy|este|a las|antes|urgente|prioridad|mismo)\b.*$/i, "")
+      .replace(
+        /\s+(pasado\s+ma[nñ]ana|pasado|y|el|la|los|las|ma[nñ]ana|hoy|este|proximo|pr[oó]ximo|a\s+las|al?\s+medio\s?d[ií]a|antes|urgente|prioridad|mismo|lunes|martes|mi[eé]rcoles|miercoles|jueves|viernes|s[aá]bado|sabado|domingo|por\s+la)\b.*$/i,
+        "",
+      )
       .replace(/\s+/g, " ")
       .trim();
   const capOrigin = /(?:recoger|recolectar|colectar|retirar|pickup|cargar)[^,.]*?\ben\s+([^,.]{3,60})/i.exec(phrase);
-  const capDest = /(?:entregar(?:la|los|las)?|entrega|destino|llevar(?:la|los|las)?)\s+(?:en|a)\s+([^,.]{3,60})/i.exec(phrase);
+  const capDest =
+    /(?:entregar(?:la|los|las)?|entrega|destino|llevar(?:la|los|las)?|trasladar|dejar)[^,.]*?\s(?:en|a)\s+([^,.]{3,60})/i.exec(
+      phrase,
+    );
 
   if (!originCity && !destCity && !capOrigin && !capDest) return null;
 
+  /**
+   * Punto de servicio de la tarea. En una instrucción de entrega no hay
+   * origen: el lugar mencionado tras «entregar/llevar» es el punto al que
+   * viaja el conductor, así que se usa como referencia principal.
+   */
   const origin = originCity
     ? capOrigin && matchWord(norm(capOrigin[1]), norm(originCity.name).split(" ")[0]) >= 0
       ? cleanCap(capOrigin[1]).length > originCity.name.length
         ? cleanCap(capOrigin[1])
         : originCity.name
       : originCity.name
-    : cleanCap(capOrigin![1]);
+    : capOrigin
+      ? cleanCap(capOrigin[1])
+      : capDest
+        ? cleanCap(capDest[1])
+        : (destCity?.name ?? "Punto de servicio");
 
-  const destination = destCity
-    ? capDest && norm(capDest[1]).includes(norm(destCity.name).split(" ")[0]) && cleanCap(capDest[1]).length > destCity.name.length
-      ? cleanCap(capDest[1])
-      : destCity.name
-    : capDest
-      ? cleanCap(capDest[1])
-      : `Zona metropolitana de ${originCity?.name ?? origin}`;
+  /**
+   * El destino es OPCIONAL: la aplicación agenda servicios de recogida.
+   * Si la instrucción no menciona entrega, no se inventa ninguna: la orden
+   * queda como servicio en un único punto.
+   */
+  const singlePoint = !originCity && !capOrigin;
+  const destination = singlePoint
+    ? ""
+    : destCity
+      ? capDest && norm(capDest[1]).includes(norm(destCity.name).split(" ")[0]) && cleanCap(capDest[1]).length > destCity.name.length
+        ? cleanCap(capDest[1])
+        : destCity.name
+      : capDest
+        ? cleanCap(capDest[1])
+        : "";
 
-  const originDisplay = originCompanyMatch?.name ?? origin;
-  const destinationDisplay = destinationCompanyMatch?.name ?? destination;
+  const singlePointCompany = singlePoint ? destinationCompanyMatch : null;
+  const effectiveOriginCompany = originCompanyMatch ?? singlePointCompany;
+  const effectiveDestinationCompany = singlePoint ? null : destinationCompanyMatch;
 
-  // Si solo hay un extremo, el otro se asume local
-  const localRoute = !originCity || !destCity;
-  const distanceKm =
-    originCity && destCity
+  const originDisplay = effectiveOriginCompany?.name ?? origin;
+  const destinationDisplay = effectiveDestinationCompany?.name ?? destination;
+  const hasDelivery = Boolean(destinationDisplay);
+
+  // Sin entrega no hay ruta que calcular: es un servicio en un solo punto.
+  const distanceKm = !hasDelivery
+    ? 0
+    : originCity && destCity
       ? Math.round(haversineKm(originCity, destCity) * 1.25)
-      : localRoute
-        ? 28
-        : 32;
+      : 28;
 
   // ── Fecha y hora ─────────────────────────────────────────────
   const now = new Date();
@@ -473,50 +449,45 @@ export function tryInterpret(
   }
 
   // ── Carga ────────────────────────────────────────────────────
-  const qtyMatch = /(\d+(?:[.,]\d+)?)\s*(pallets?|tarimas?|cajas?|toneladas?|tons?\b|kg|kilos|piezas?|unidades?|bultos?|bidones?|bobinas?|rollos?)/.exec(n);
-  let quantity = 4;
-  let unit = "pallets";
-  let qtyExplicit = false;
-  if (qtyMatch) {
-    quantity = Math.max(1, Math.round(parseFloat(qtyMatch[1].replace(",", "."))));
-    const u = qtyMatch[2];
-    unit = /pallet|tarima/.test(u)
-      ? "pallets"
-      : /caja/.test(u)
-        ? "cajas"
-        : /tonelada|ton/.test(u)
-          ? "toneladas"
-          : /kg|kilo/.test(u)
-            ? "kg"
-            : /pieza|unidad/.test(u)
-              ? "piezas"
-              : u.endsWith("s")
-                ? u
-                : `${u}s`;
-    qtyExplicit = true;
-  }
+  const qty = detectQuantity(phrase);
+  const cargo = detectCargo(phrase, materials);
 
-  const material = detectMaterial(n, extraMaterials);
-  let cargoLabel = "Mercancía general";
-  let refByCargo = false;
-  let heavy = false;
-  if (material) {
-    cargoLabel = material.label;
-    refByCargo = !!material.ref;
-    heavy = !!material.heavy;
-  }
+  // Una tarea puede mover varios productos: cada línea se conserva y los
+  // totales de la operación se calculan sumándolas.
+  const items: CargoItem[] = detectCargoItems(phrase, materials);
+  const primary = items.find((i) => i.known) ?? items[0] ?? null;
+
+  const quantity = primary ? primary.quantity : qty.value;
+  const unit = primary ? primary.unit : qty.unit;
+  const qtyExplicit = items.length > 0 || qty.explicit;
+
+  const cargoLabel = primary?.known ? primary.label : cargo.label;
+  const cargoExplicit = primary ? primary.known : cargo.explicit;
+  const refByCargo = items.length ? items.some((i) => i.refrigerated) : cargo.refrigerated;
+  const heavy = items.length ? items.some((i) => i.heavy) : cargo.heavy;
 
   const refrigerated = refByCargo || /refrigerad|congelad|cadena de frio|temperatura controlada/.test(n);
   const priority: "estandar" | "urgente" = /urgente|prioritari|express|expedite|mismo dia|inmediat|lo antes posible/.test(n)
     ? "urgente"
     : "estandar";
 
-  const tons = unit === "toneladas" ? quantity : 0;
+  // Totales agregados de la carga completa, no solo de la línea principal.
+  const tons = items.length
+    ? items.filter((i) => i.unit === "toneladas").reduce((acc, i) => acc + i.quantity, 0)
+    : unit === "toneladas"
+      ? quantity
+      : 0;
+  const totalUnits = items.length ? items.reduce((acc, i) => acc + i.quantity, 0) : quantity;
+  const palletUnits = items.length
+    ? items.filter((i) => i.unit === "pallets").reduce((acc, i) => acc + i.quantity, 0)
+    : unit === "pallets"
+      ? quantity
+      : 0;
   const vehicle = refrigerated
     ? "Camión refrigerado 5 t"
     : heavy || tons >= 10
       ? "Tractocamión plataforma 32 t"
-      : tons >= 3 || (unit === "pallets" && quantity >= 5) || quantity >= 25
+      : tons >= 3 || palletUnits >= 5 || totalUnits >= 25
         ? "Camión 3.5 t caja seca"
         : "Sprinter de carga 1.5 t";
 
@@ -526,49 +497,59 @@ export function tryInterpret(
   const plate = `MX-${String(100 + (h % 900))}-${String(100 + ((h >> 3) % 900))}`;
 
   const urban = distanceKm < 55;
-  const transitMin = urban
-    ? Math.max(30, Math.round((distanceKm / p.urbanSpeed) * 60) + 15)
-    : Math.max(60, Math.round((distanceKm / p.avgSpeed) * 60) + 25);
+  const transitMin = !hasDelivery
+    ? 0
+    : urban
+      ? Math.max(30, Math.round((distanceKm / p.urbanSpeed) * 60) + 15)
+      : Math.max(60, Math.round((distanceKm / p.avgSpeed) * 60) + 25);
 
-  const unitCost = unit === "toneladas" ? p.tonCost : unit === "kg" ? 2 : p.unitCost;
+  const lineCost = (u: string, q: number) => (u === "toneladas" ? p.tonCost : u === "kg" ? 2 : p.unitCost) * q;
+  const cargoCost = items.length
+    ? items.reduce((acc, i) => acc + lineCost(i.unit, i.quantity), 0)
+    : lineCost(unit, quantity);
   const costMxn =
-    Math.round(((p.baseCost + distanceKm * p.costPerKm + quantity * unitCost) * (priority === "urgente" ? p.urgentMult : 1)) / 10) * 10;
+    Math.round(((p.baseCost + distanceKm * p.costPerKm + cargoCost) * (priority === "urgente" ? p.urgentMult : 1)) / 10) * 10;
 
   const found =
     (originCity || capOrigin ? 1 : 0) +
-    (destCity || capDest ? 1 : 0) +
+    (hasDelivery ? 1 : 0) +
     (explicitDate ? 1 : 0) +
     (explicitTime ? 1 : 0) +
-    (cargoLabel !== "Mercancía general" ? 1 : 0) +
+    (cargoExplicit ? 1 : 0) +
     (qtyExplicit ? 1 : 0) +
     (priority === "urgente" ? 1 : 0);
   const confidence = Math.min(0.97, Math.round((0.4 + found * 0.09) * 100) / 100);
 
   const detected: string[] = [];
-  if (originCity || capOrigin) detected.push("Origen");
-  if (destCity || capDest) detected.push("Destino");
+  if (originCity || capOrigin) detected.push("Punto de servicio");
+  if (hasDelivery) detected.push("Entrega");
   if (explicitDate) detected.push("Fecha");
   if (explicitTime) detected.push("Hora");
-  if (cargoLabel !== "Mercancía general") detected.push("Carga");
+  if (cargoExplicit) detected.push("Carga");
   if (qtyExplicit) detected.push("Cantidad");
   if (priority === "urgente") detected.push("Prioridad alta");
   if (refrigerated) detected.push("Cadena de frío");
 
   return {
     origin: originDisplay,
-    originCompany: originCompanyMatch?.name,
-    originAddress: originCompanyMatch?.address,
-    originCode: originCity?.code ?? originCompanyMatch?.cityCode ?? deriveCode(originDisplay),
+    originCompany: effectiveOriginCompany?.name,
+    originAddress: effectiveOriginCompany?.address,
+    originDistrict: effectiveOriginCompany?.district,
+    originCode: originCity?.code ?? effectiveOriginCompany?.cityCode ?? destCity?.code ?? deriveCode(originDisplay),
     destination: destinationDisplay,
-    destinationCompany: destinationCompanyMatch?.name,
-    destinationAddress: destinationCompanyMatch?.address,
-    destCode: destCity?.code ?? destinationCompanyMatch?.cityCode ?? deriveCode(destinationDisplay),
+    destinationCompany: effectiveDestinationCompany?.name,
+    destinationAddress: effectiveDestinationCompany?.address,
+    destinationDistrict: effectiveDestinationCompany?.district,
+    destCode: hasDelivery ? destCity?.code ?? effectiveDestinationCompany?.cityCode ?? deriveCode(destinationDisplay) : "",
     pickupAt,
     explicitDate,
     explicitTime,
     quantity,
     unit,
+    items,
+    qtyExplicit,
     cargoLabel,
+    cargoExplicit,
     refrigerated,
     priority,
     vehicle,
@@ -601,9 +582,11 @@ export interface ShipmentDraft {
   origin: string;
   originCompany?: string;
   originAddress?: string;
+  originDistrict?: string;
   destination: string;
   destinationCompany?: string;
   destinationAddress?: string;
+  destinationDistrict?: string;
   originCode: string;
   destCode: string;
   cargoLabel: string;
@@ -630,12 +613,20 @@ export function buildPlan(
 ): { shipment: ShipmentDraft; steps: StepDraft[] } {
   const mins = (d: Date, m: number) => new Date(d.getTime() + m * 60000);
   const pickup = it.pickupAt;
+  const hasDelivery = Boolean(it.destination);
+  // Sin entrega la agenda cierra al terminar la maniobra de carga.
   const delivery = mins(pickup, 45 + it.transitMin);
   const h = hashStr(norm(phrase));
   const code = `RM-${(Date.now() % 46656).toString(36).padStart(3, "0").toUpperCase()}${String(10 + (h % 90))}`;
 
-  const originLocation = it.originCompany ? `${it.originCompany}${it.originAddress ? ` · ${it.originAddress}` : ""}` : it.origin;
-  const destinationLocation = it.destinationCompany ? `${it.destinationCompany}${it.destinationAddress ? ` · ${it.destinationAddress}` : ""}` : it.destination;
+  const withDistrict = (address?: string, district?: string) =>
+    address ? `${address}${district ? `, ${district}` : ""}` : "";
+  const originLocation = it.originCompany
+    ? `${it.originCompany}${withDistrict(it.originAddress, it.originDistrict) ? ` · ${withDistrict(it.originAddress, it.originDistrict)}` : ""}`
+    : it.origin;
+  const destinationLocation = it.destinationCompany
+    ? `${it.destinationCompany}${withDistrict(it.destinationAddress, it.destinationDistrict) ? ` · ${withDistrict(it.destinationAddress, it.destinationDistrict)}` : ""}`
+    : it.destination;
 
   const shipment: ShipmentDraft = {
     code,
@@ -644,9 +635,11 @@ export function buildPlan(
     origin: it.origin,
     originCompany: it.originCompany,
     originAddress: it.originAddress,
+    originDistrict: it.originDistrict,
     destination: it.destination,
     destinationCompany: it.destinationCompany,
     destinationAddress: it.destinationAddress,
+    destinationDistrict: it.destinationDistrict,
     originCode: it.originCode,
     destCode: it.destCode,
     cargoLabel: it.cargoLabel,
@@ -660,12 +653,12 @@ export function buildPlan(
     distanceKm: it.distanceKm,
     transitMin: it.transitMin,
     costMxn: it.costMxn,
-    status: "programado",
+    status: "programada",
     pickupAt: pickup,
-    deliveryAt: delivery,
+    deliveryAt: hasDelivery ? delivery : mins(pickup, 60),
   };
 
-  const steps: StepDraft[] = [
+  const pickupSteps: StepDraft[] = [
     {
       orderIndex: 1,
       title: "Confirmación y asignación de unidad",
@@ -677,7 +670,7 @@ export function buildPlan(
     },
     {
       orderIndex: 2,
-      title: "Despacho hacia punto de recolección",
+      title: "Despacho hacia el punto de servicio",
       detail: `Traslado en vacío (~${p.approachKm} km) y confirmación de ventana de carga`,
       location: originLocation,
       startsAt: mins(pickup, -45),
@@ -687,12 +680,15 @@ export function buildPlan(
     {
       orderIndex: 3,
       title: "Recolección y verificación de carga",
-      detail: `${it.quantity} ${it.unit} · ${it.cargoLabel} · carta porte y check-list de seguridad`,
+      detail: `${it.items.length > 1 ? describeItems(it.items) : `${it.quantity} ${it.unit} · ${it.cargoLabel}`} · carta porte y check-list de seguridad`,
       location: originLocation,
       startsAt: pickup,
       durationMin: 45,
       icon: "box",
     },
+  ];
+
+  const deliverySteps: StepDraft[] = [
     {
       orderIndex: 4,
       title: it.distanceKm < 55 ? "Tránsito en ruta urbana" : "Tránsito en carretera",
@@ -722,320 +718,17 @@ export function buildPlan(
     },
   ];
 
+  const closeStep: StepDraft = {
+    orderIndex: 4,
+    title: "Cierre de la recolección",
+    detail: "Evidencia fotográfica, firma del remitente y confirmación en la agenda",
+    location: originLocation,
+    startsAt: mins(pickup, 45),
+    durationMin: 15,
+    icon: "check",
+  };
+
+  const steps: StepDraft[] = hasDelivery ? [...pickupSteps, ...deliverySteps] : [...pickupSteps, closeStep];
+
   return { shipment, steps };
 }
-
-// ── Detección de empresas, direcciones y requisitos mínimos ────
-
-const STREET_PREFIX =
-  /^(?:av\.?|avenida|calle|cra\.?|carrera|cl\.?|cll\.?|calz\.?|calzada|blvd\.?|bulevar|panamericana|ruta|carr\.?|carretera|km)\s/i;
-
-const ADDRESS_SPAN =
-  /(?:av\.?|avenida|calle|cra\.?|carrera|cl\.?|cll\.?|calz\.?|calzada|blvd\.?|bulevar|panamericana|ruta|carr\.?|carretera|km)\s+[\w.\-#° ]{0,40}?\d[\w.\-#° ]{0,40}/gi;
-
-export function isAddressLike(value: string): boolean {
-  const trimmed = value.trim();
-  return STREET_PREFIX.test(trimmed) || (/\d/.test(trimmed) && new RegExp(ADDRESS_SPAN.source, "i").test(trimmed));
-}
-
-/**
- * Busca una empresa registrada cuyo directorio coincida con la dirección escrita.
- * Los números (calle/número) pesan más que las palabras; exige igualdad,
- * contención o alta solapación con números compartidos.
- */
-export function matchCompanyByAddress(text: string, companies: CompanyLocation[]): CompanyLocation | null {
-  const t = norm(text);
-  if (t.length < 6) return null;
-
-  let best: { company: CompanyLocation; score: number } | null = null;
-  for (const company of companies) {
-    const a = norm(company.address);
-    if (a.length < 4) continue;
-
-    let score = 0;
-    if (a === t) score = 100;
-    else if (a.includes(t) || t.includes(a)) score = 85;
-    else {
-      const sa = new Set(a.split(/[^a-z0-9]+/).filter((token) => token.length >= 2));
-      const sb = new Set(t.split(/[^a-z0-9]+/).filter((token) => token.length >= 2));
-      const shared = [...sa].filter((token) => sb.has(token));
-      const sharedNumbers = shared.filter((token) => /\d/.test(token));
-      const ratio = shared.length / Math.max(1, Math.min(sa.size, sb.size));
-      // Los números de calle/número son la señal fuerte: con ellos basta una
-      // solapación alta; sin números se exige más coincidencia de palabras.
-      if (sharedNumbers.length > 0 && ratio >= 0.55) score = 60 + ratio * 40;
-      else if (shared.length >= 3 && ratio >= 0.7) score = 50 + ratio * 40;
-    }
-
-    if (score >= 60 && score > (best?.score ?? 0)) best = { company, score };
-  }
-  return best?.company ?? null;
-}
-
-export function extractAddressSpans(phrase: string): Array<{ text: string; start: number; end: number }> {
-  const spans: Array<{ text: string; start: number; end: number }> = [];
-  for (const match of phrase.matchAll(new RegExp(ADDRESS_SPAN.source, "gi"))) {
-    const text = match[0].replace(/\s+/g, " ").trim();
-    if (text.length >= 5 && /\d/.test(text)) {
-      spans.push({ text, start: match.index ?? 0, end: (match.index ?? 0) + match[0].length });
-    }
-  }
-  return spans;
-}
-
-const NAME_SEQUENCE =
-  /[A-ZÁÉÍÓÚÜÑ][a-záéíóúüñ]+(?:[A-ZÁÉÍÓÚÜÑ][a-záéíóúüñ]+)*(?:[ \t]+[A-ZÁÉÍÓÚÜÑ][a-záéíóúüñ]+(?:[A-ZÁÉÍÓÚÜÑ][a-záéíóúüñ]+)*|[ \t]+(?:de|del|la|el|los|las|y|&)[ \t]+[A-ZÁÉÍÓÚÜÑ][a-záéíóúüñ]+(?:[A-ZÁÉÍÓÚÜÑ][a-záéíóúüñ]+)*)*/g;
-
-const NAME_STOPWORDS = new Set([
-  "recoger", "recolectar", "colectar", "retirar", "recogida", "recoleccion", "pickup", "pick", "up",
-  "entregar", "entrega", "entregue", "llevar", "lleve", "trasladar", "traslado", "destino",
-  "necesito", "cargar", "carga", "mercancia", "bodega", "almacen", "deposito", "base",
-  "manana", "hoy", "ma", "pm", "a", "y", "en", "a", "con", "para", "por", "del", "la", "el", "los", "las",
-  "pallets", "pallet", "tarimas", "tarima", "cajas", "caja", "toneladas", "tonelada", "kilos", "kg",
-  "bultos", "unidades", "piezas", "paquetes", "bidones",
-  "electronicos", "electrodomesticos", "telefonos", "computadoras",
-  "alimentos", "perecederos", "medicamentos", "maquinaria", "textil", "ropa",
-  "repuestos", "insumos", "bebidas", "muebles", "quimicos", "cemento", "maiz", "cafe",
-]);
-
-/** Sustantivos genéricos de material: nunca son candidatos a nombre de empresa. */
-const MATERIAL_NOUN_STOPWORDS = new Set([
-  "plastico", "plasticos", "vidrio", "cristal", "metal", "acero", "carton", "papel", "ceramica",
-  "fibra", "resina", "solventes", "polvo", "granos", "fertilizante", "combustible", "gasolina",
-  "diesel", "diessel", "goma", "neumaticos", "tuberias", "valvulas", "baterias", "paneles",
-  "madera", "tela", "telas", "prenda", "prendas", "calzado", "maquinaria", "equipo", "herramientas",
-  "repuesto", "refaccion", "llanta", "motor", "electrodomestico", "telefonos", "computadoras",
-]);
-
-const QUANTITY_TEXT = /(\d+(?:[.,]\d+)?)\s*(pallets?|tarimas?|cajas?|toneladas?|tons?\b|kg|kilos|piezas?|unidades?|bultos?|bidones?|bobinas?|rollos?)/i;
-
-export function extractQuantityText(phrase: string): string | null {
-  const match = phrase.match(QUANTITY_TEXT);
-  if (!match) return null;
-  const amount = match[1].replace(",", ".");
-  const unitRaw = match[2].toLowerCase();
-  const unit = /pallet|tarima/.test(unitRaw) ? "pallets" : /caja/.test(unitRaw) ? "cajas" : /tonelada|ton/.test(unitRaw) ? "toneladas" : /kg|kilo/.test(unitRaw) ? "kg" : /pieza|unidad/.test(unitRaw) ? "piezas" : unitRaw.endsWith("s") ? unitRaw : `${unitRaw}s`;
-  return `${amount} ${unit}`;
-}
-
-export interface AddressSpan {
-  text: string;
-  start: number;
-  end: number;
-}
-
-export interface UnknownCompanyDetail {
-  name: string;
-  index: number;
-}
-
-export interface PhraseAnalysis {
-  interpretable: boolean;
-  missing: string[];
-  unknownCompanies: string[];
-  addresses: string[];
-  originCompany: CompanyLocation | null;
-  destinationCompany: CompanyLocation | null;
-  cargoLabel: string | null;
-  quantityText: string | null;
-  /** Palabra de la frase que probablemente sea el material (para registro en un clic). */
-  materialSuggestion: string | null;
-  /** Posición de cada empresa no registrada (para prellenar dirección/ciudad cercanas). */
-  unknownCompanyDetails: UnknownCompanyDetail[];
-  /** Direcciones detectadas con su posición en la frase. */
-  addressSpans: AddressSpan[];
-  /** Empresas registradas asociadas porque la frase incluye su dirección del directorio. */
-  matchedByAddress: Array<{ company: CompanyLocation; address: string }>;
-}
-
-const ARTICLE_WORDS = new Set(["la", "el", "los", "las", "un", "una", "unos", "unas", "de", "del", "al", "del", "para", "con"]);
-
-const MATERIAL_CONTEXT =
-  /\bde\s+([A-Za-zÁÉÍÓÚÜÑáéíóúüñ]{3,}(?:[ \t]+(?!(?:en|a|y|para|el|la|los|las|de|del|al|hoy|manana|ma|pm|am|con|por)\b)[A-Za-zÁÉÍÓÚÜÑáéíóúüñ]{2,}){0,2})/gi;
-
-/**
- * Sugiere el material a partir del contexto de la frase ("…1 tonelada de Plástico…").
- * Se prefiere el candidato que sigue a una cantidad; se descartan ciudades,
- * empresas registradas, direcciones y palabras genéricas.
- */
-export function suggestMaterialFromPhrase(
-  phrase: string,
-  registeredNames: Set<string>,
-  cityWords: Set<string>,
-): string | null {
-  let best: { text: string; score: number } | null = null;
-
-  for (const match of phrase.matchAll(MATERIAL_CONTEXT)) {
-    const text = match[0].replace(/\s+/g, " ").replace(/^de\s+/i, "").trim();
-    const normalized = norm(text);
-    if (normalized.length < 3 || normalized.length > 40) continue;
-    if (isAddressLike(text)) continue;
-    if (registeredNames.has(normalized)) continue;
-
-    const words = normalized.split(" ");
-    if (words[0] && ARTICLE_WORDS.has(words[0])) continue;
-    // Para la sugerencia NO se descartan sustantivos de material: son justo
-    // las palabras que queremos proponer registrar.
-    if (words.every((word) => NAME_STOPWORDS.has(word) || cityWords.has(word))) continue;
-
-    const before = phrase.slice(0, match.index ?? 0);
-    const afterQuantity = /\d+(?:[.,]\d+)?\s*(?:pallets?|tarimas?|cajas?|toneladas?|tons?|kg|kilos|piezas?|unidades?|bultos?|bidones?|contenedores?)?\s*$/.test(before);
-    const score = afterQuantity ? 2 : 1;
-    if (!best || score > best.score) best = { text, score };
-    if (score === 2) break;
-  }
-
-  return best?.text ?? null;
-}
-
-/**
- * Análisis previo a la creación de la operación:
- * distingue nombres de empresa (registrados o por registrar) de direcciones físicas,
- * y verifica los datos mínimos de recogida (punto, material y cantidad/peso).
- */
-export function analyzePhrase(
-  rawPhrase: string,
-  companies: CompanyLocation[] = [],
-  market: CountryMarket = COUNTRY_MARKETS.MX,
-  selections: CompanySelections = {},
-  extraMaterials: MaterialType[] = [],
-): PhraseAnalysis {
-  const phrase = rawPhrase.trim();
-  const n = norm(phrase);
-
-  const interpretable = tryInterpret(phrase, undefined, market, companies, selections) !== null;
-
-  // Empresa de origen/destino: selección explícita o heurística textual.
-  const windowRole = (index: number): "pick" | "drop" | null => {
-    const window = n.slice(Math.max(0, index - 80), index);
-    if (/(entregar|entrega|entregue|destino|hacia|llevar|trasladar|hasta|con destino)/.test(window)) return "drop";
-    if (/(recoger|recolectar|colectar|retirar|pickup|recolecc|carga|salir|desde|origen)/.test(window)) return "pick";
-    return null;
-  };
-
-  // Direcciones detectadas en la frase (antes de usarlas para match de empresas).
-  const addressSpans = extractAddressSpans(phrase);
-  const addresses = addressSpans.map((span) => span.text);
-
-  const companyMentions = companies
-    .map((company) => ({ company, index: n.indexOf(norm(company.name)) }))
-    .filter((entry) => entry.index >= 0);
-
-  // Una dirección escrita que coincide con el directorio asocia la ficha existente.
-  const matchedByAddress: Array<{ company: CompanyLocation; address: string }> = [];
-  for (const span of addressSpans) {
-    const byAddress = matchCompanyByAddress(span.text, companies);
-    if (byAddress && !companyMentions.some((entry) => entry.company.id === byAddress.id)) {
-      companyMentions.push({ company: byAddress, index: span.start });
-      matchedByAddress.push({ company: byAddress, address: span.text });
-    } else if (byAddress) {
-      const existing = matchedByAddress.find((entry) => entry.company.id === byAddress.id);
-      if (existing) existing.address = span.text;
-    }
-  }
-
-  companyMentions.sort((a, b) => a.index - b.index);
-
-  const picked = companyMentions.find((m) => windowRole(m.index) === "pick")?.company ?? null;
-  const dropped = companyMentions.find((m) => windowRole(m.index) === "drop")?.company ?? null;
-  const originCompany = selections.origin ?? picked ?? (companyMentions[0]?.company && companyMentions[0].company !== dropped ? companyMentions[0].company : null);
-  const destinationCompany = selections.destination ?? dropped ?? companyMentions.find((m) => m.company !== originCompany)?.company ?? null;
-
-  // Material primero: una palabra ya reconocida como material no puede
-  // interpretarse como nombre de empresa (sincroniza ambos detectores).
-  const cargo = detectMaterial(n, extraMaterials);
-  const cargoLabel = cargo ? cargo.label : null;
-  const quantityText = extractQuantityText(phrase);
-
-  const materialWords = new Set<string>();
-  const addMaterialWord = (value: string) => {
-    const valueNorm = norm(value);
-    if (valueNorm.length >= 3) materialWords.add(valueNorm);
-  };
-  if (cargo) {
-    addMaterialWord(cargo.label);
-    cargo.keywords.forEach(addMaterialWord);
-  }
-  for (const material of extraMaterials) {
-    addMaterialWord(material.label);
-    material.keywords.forEach(addMaterialWord);
-  }
-  BUILTIN_MATERIALS.forEach((material) => addMaterialWord(material.label));
-  MATERIAL_NOUN_STOPWORDS.forEach(addMaterialWord);
-
-  // Nombres capitalizados que no son ciudades, empresas registradas, materiales ni direcciones.
-  // Las ciudades de TODOS los mercados se reconocen como ubicación, no como empresa.
-  const registeredNames = new Set(companies.map((company) => norm(company.name)));
-  const cityWords = new Set(
-    Object.values(COUNTRY_MARKETS)
-      .flatMap((item) => item.cities)
-      .flatMap((city) => [city.name, ...city.aliases])
-      .map((value) => norm(value)),
-  );
-
-  // Sugerencia de material por contexto: evita clasificarla además como empresa.
-  const materialSuggestion = cargoLabel ? null : suggestMaterialFromPhrase(phrase, registeredNames, cityWords);
-  const materialSuggestionNorm = materialSuggestion ? norm(materialSuggestion) : null;
-
-  const unknownCompanies: string[] = [];
-  const unknownCompanyDetails: UnknownCompanyDetail[] = [];
-  const seen = new Set<string>();
-  for (const match of phrase.matchAll(NAME_SEQUENCE)) {
-    const text = match[0].replace(/\s+/g, " ").trim();
-    const normalized = norm(text);
-    const index = match.index ?? 0;
-
-    if (normalized.length < 3 || seen.has(normalized)) continue;
-    if (registeredNames.has(normalized)) continue;
-    if (cityWords.has(normalized)) continue;
-    if (materialWords.has(normalized)) continue;
-    if (materialSuggestionNorm && normalized === materialSuggestionNorm) continue;
-    if (isAddressLike(text)) continue;
-    if (addressSpans.some((span) => index >= span.start && index < span.end)) continue;
-
-    const words = normalized.split(" ");
-    if (
-      words.every(
-        (word) => NAME_STOPWORDS.has(word) || cityWords.has(word) || materialWords.has(word) || MATERIAL_NOUN_STOPWORDS.has(word),
-      )
-    ) {
-      continue;
-    }
-
-    seen.add(normalized);
-    unknownCompanies.push(text);
-    unknownCompanyDetails.push({ name: text, index });
-  }
-
-  const hasPickupPoint = Boolean(originCompany) || addresses.length > 0;
-
-  const missing: string[] = [];
-  if (!hasPickupPoint) {
-    missing.push("Punto de recogida: menciona una empresa registrada o una dirección física con número (ej. «Av. Reforma 123»).");
-  }
-  if (unknownCompanies.length > 0) {
-    missing.push(`Empresas no registradas: ${unknownCompanies.join(", ")}. Regístralas con su dirección para continuar.`);
-  }
-  if (!cargoLabel) {
-    missing.push("Tipo de material a recoger (ej. electrónicos, alimentos, medicamentos).");
-  }
-  if (!quantityText) {
-    missing.push("Cantidad o peso de la mercancía (ej. 6 pallets, 2 toneladas, 400 kg).");
-  }
-
-  return {
-    interpretable,
-    missing,
-    unknownCompanies,
-    addresses,
-    originCompany,
-    destinationCompany,
-    cargoLabel,
-    quantityText,
-    materialSuggestion,
-    unknownCompanyDetails,
-    addressSpans,
-    matchedByAddress,
-  };
-}
-

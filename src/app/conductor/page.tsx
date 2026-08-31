@@ -48,9 +48,6 @@ export default async function ConductorPage() {
           <span className="font-mono text-[10.5px] tracking-[0.16em] text-fog-500">
             RUMBO · MODO CONDUCTOR · MANEJA SEGURO: LA CARGA PUEDE ESPERAR, TÚ NO
           </span>
-          <span className="font-mono text-[10.5px] tracking-[0.16em] text-fog-500">
-            SOS EN RUTA · CANAL 4 · <span className="text-go-400">55 0184 2200</span>
-          </span>
         </div>
       </footer>
     </div>

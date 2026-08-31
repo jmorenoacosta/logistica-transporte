@@ -4,6 +4,7 @@ import { db } from "@/db";
 import { companies } from "@/db/schema";
 import { getSessionUser } from "@/lib/auth";
 import { normalizeCompanyName, resolveCompanyCity } from "@/lib/company";
+import { validateDistrictInput } from "@/lib/extraction";
 
 function toDTO(row: typeof companies.$inferSelect) {
   return { ...row, createdAt: row.createdAt.toISOString() };
@@ -16,7 +17,15 @@ export async function PATCH(req: Request, { params }: { params: Promise<{ id: st
     return NextResponse.json({ error: "Acceso restringido: requiere perfil de administrador." }, { status: 401 });
   }
   const { id } = await params;
-  let body: { name?: unknown; address?: unknown; city?: unknown; contactName?: unknown; contactPhone?: unknown; active?: unknown };
+  let body: {
+    name?: unknown;
+    address?: unknown;
+    district?: unknown;
+    city?: unknown;
+    contactName?: unknown;
+    contactPhone?: unknown;
+    active?: unknown;
+  };
   try {
     body = (await req.json()) as typeof body;
   } catch {
@@ -32,6 +41,11 @@ export async function PATCH(req: Request, { params }: { params: Promise<{ id: st
     update.normalizedName = normalizeCompanyName(body.name);
   }
   if (typeof body.address === "string" && body.address.trim().length >= 4) update.address = body.address.trim();
+  if (typeof body.district === "string") {
+    const districtError = validateDistrictInput(body.district);
+    if (districtError) return NextResponse.json({ error: districtError, field: "district" }, { status: 422 });
+    update.district = body.district.trim();
+  }
   if (typeof body.contactName === "string") update.contactName = body.contactName.trim() || null;
   if (typeof body.contactPhone === "string") update.contactPhone = body.contactPhone.trim() || null;
   if (typeof body.active === "boolean") update.active = body.active;

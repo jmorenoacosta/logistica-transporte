@@ -1,13 +1,14 @@
 "use client";
 
 import { useCallback, useEffect, useMemo, useState } from "react";
-import type { CountryMarket, MaterialType, PlanParams } from "@/lib/planner";
+import type { CountryMarket, PlanParams } from "@/lib/planner";
 import { COUNTRY_MARKETS, DEFAULT_PARAMS, getCitiesForCountry } from "@/lib/planner";
 import type { SessionAdminDTO, ShipmentDTO, UserAdminDTO } from "@/lib/types";
 import { fmtDateTime, fmtNum } from "@/lib/format";
 import { randomPin } from "@/lib/pin";
 import { Reveal } from "./Reveal";
 import { CompanyDirectory } from "./CompanyDirectory";
+import { MaterialCatalog } from "./MaterialCatalog";
 import {
   IconBox,
   IconGear,
@@ -33,7 +34,7 @@ const FIELDS: { key: keyof PlanParams; label: string; unit: string; hint: string
 const NAV = [
   { id: "pais", label: "País de operación", icon: IconRoute },
   { id: "empresas", label: "Empresas y direcciones", icon: IconBox },
-  { id: "materiales", label: "Tipos de material", icon: IconBox },
+  { id: "materiales", label: "Tipos de material", icon: IconTruck },
   { id: "motor", label: "Motor IA", icon: IconGear },
   { id: "usuarios", label: "Usuarios y accesos", icon: IconUsers },
   { id: "sesiones", label: "Sesiones activas", icon: IconLock },
@@ -65,64 +66,6 @@ export function SettingsPanel() {
   const [saving, setSaving] = useState(false);
   const [pinShown, setPinShown] = useState<{ id: string; pin: string } | null>(null);
   const [confirmPurge, setConfirmPurge] = useState(false);
-  const [materials, setMaterials] = useState<MaterialType[] | null>(null);
-  const [materialLabel, setMaterialLabel] = useState("");
-  const [materialKeywords, setMaterialKeywords] = useState("");
-  const [materialRef, setMaterialRef] = useState(false);
-  const [materialHeavy, setMaterialHeavy] = useState(false);
-  const [savingMaterial, setSavingMaterial] = useState(false);
-  const [materialError, setMaterialError] = useState<string | null>(null);
-
-  const loadMaterials = useCallback(async () => {
-    try {
-      const response = await fetch("/api/settings/materials", { cache: "no-store" });
-      const data = await response.json();
-      if (response.ok && Array.isArray(data.materials)) setMaterials(data.materials as MaterialType[]);
-    } catch {
-      setMaterials([]);
-    }
-  }, []);
-
-  async function addMaterial() {
-    if (savingMaterial) return;
-    setMaterialError(null);
-    setSavingMaterial(true);
-    try {
-      const response = await fetch("/api/settings/materials", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ label: materialLabel, keywords: materialKeywords, ref: materialRef, heavy: materialHeavy }),
-      });
-      const data = await response.json();
-      if (!response.ok) throw new Error(data.error ?? "No se pudo registrar el tipo de material.");
-      setMaterials(data.materials as MaterialType[]);
-      setMaterialLabel("");
-      setMaterialKeywords("");
-      setMaterialRef(false);
-      setMaterialHeavy(false);
-      showFlash("MATERIAL REGISTRADO · EL MOTOR YA LO RECONOCE");
-    } catch (err) {
-      setMaterialError(err instanceof Error ? err.message : "No se pudo registrar el tipo de material.");
-    } finally {
-      setSavingMaterial(false);
-    }
-  }
-
-  async function removeMaterial(label: string) {
-    try {
-      const response = await fetch("/api/settings/materials", {
-        method: "DELETE",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ label }),
-      });
-      const data = await response.json();
-      if (!response.ok) throw new Error(data.error ?? "No se pudo eliminar el tipo de material.");
-      setMaterials(data.materials as MaterialType[]);
-      showFlash("MATERIAL ELIMINADO");
-    } catch (err) {
-      setMaterialError(err instanceof Error ? err.message : "No se pudo eliminar el tipo de material.");
-    }
-  }
 
   const loadConfiguration = useCallback(async () => {
     try {
@@ -166,8 +109,7 @@ export function SettingsPanel() {
 
   useEffect(() => {
     void loadConfiguration();
-    void loadMaterials();
-  }, [loadConfiguration, loadMaterials]);
+  }, [loadConfiguration]);
 
   function showFlash(msg: string) {
     setFlash(msg);
@@ -392,100 +334,16 @@ export function SettingsPanel() {
             </section>
           </Reveal>
 
-          {/* tipos de material */}
+          {/* catálogo de materiales */}
           <Reveal>
             <section>
               <SectionTitle
                 id="materiales"
-                icon={<IconBox />}
+                icon={<IconTruck />}
                 title="Tipos de material"
-                desc="Catálogo que el motor usa para reconocer la mercancía de cada orden. Los tipos base son fijos; puedes agregar tipos personalizados con palabras clave y eliminarlos cuando ya no los uses."
+                desc="Define qué mercancías reconoce el motor al interpretar una instrucción. Cada tipo puede marcarse como cadena de frío o carga pesada, lo que condiciona la unidad asignada. Si en la consola aparece un material nuevo, se registra al momento sin perder la orden."
               />
-              <div className="panel overflow-hidden">
-                <div className="border-b border-ink-600 bg-ink-850/60 px-4 py-3">
-                  <span className="mono-label">Nuevo tipo de material</span>
-                </div>
-                <div className="grid gap-2.5 p-4 sm:grid-cols-[minmax(0,1.2fr)_minmax(0,1.4fr)_auto]">
-                  <input
-                    value={materialLabel}
-                    onChange={(e) => {
-                      setMaterialLabel(e.target.value);
-                      setMaterialError(null);
-                    }}
-                    placeholder="Tipo de material (ej. Excavadoras)"
-                    className="min-w-0 rounded-md border border-ink-500 bg-ink-950/70 px-3 py-2 text-[13px] text-fog-100 placeholder:text-fog-500 focus:border-safety-500 focus:outline-none"
-                  />
-                  <input
-                    value={materialKeywords}
-                    onChange={(e) => {
-                      setMaterialKeywords(e.target.value);
-                      setMaterialError(null);
-                    }}
-                    placeholder="Palabras clave, separadas por coma"
-                    className="min-w-0 rounded-md border border-ink-500 bg-ink-950/70 px-3 py-2 text-[13px] text-fog-100 placeholder:text-fog-500 focus:border-safety-500 focus:outline-none"
-                  />
-                  <button
-                    onClick={() => void addMaterial()}
-                    disabled={savingMaterial}
-                    className="btn-press rounded-md bg-safety-500 px-4 py-2 font-mono text-[10px] font-bold tracking-[0.14em] text-ink-950 hover:bg-safety-400 disabled:opacity-60"
-                  >
-                    {savingMaterial ? "GUARDANDO…" : "AGREGAR"}
-                  </button>
-                </div>
-                <div className="flex flex-wrap gap-4 px-4 pb-3">
-                  <label className="flex cursor-pointer items-center gap-2 text-[12px] text-fog-300">
-                    <input type="checkbox" checked={materialRef} onChange={(e) => setMaterialRef(e.target.checked)} className="size-4 accent-safety-500" />
-                    Cadena de frío (refrigerado)
-                  </label>
-                  <label className="flex cursor-pointer items-center gap-2 text-[12px] text-fog-300">
-                    <input type="checkbox" checked={materialHeavy} onChange={(e) => setMaterialHeavy(e.target.checked)} className="size-4 accent-safety-500" />
-                    Carga pesada
-                  </label>
-                </div>
-                {materialError && (
-                  <div className="mx-4 mb-4 rounded-md border border-alarm-400/40 bg-alarm-400/10 px-3 py-2 text-[12.5px] text-alarm-400">{materialError}</div>
-                )}
-
-                <div className="border-t border-ink-600">
-                  {materials === null ? (
-                    <div className="grid gap-2 p-4">
-                      {[0, 1, 2].map((i) => (
-                        <div key={i} className="h-12 animate-pulse rounded-lg bg-ink-700" />
-                      ))}
-                    </div>
-                  ) : (
-                    <ul>
-                      {materials.map((item) => (
-                        <li key={item.label} className="flex min-w-0 flex-wrap items-center gap-x-3 gap-y-1 border-b border-ink-700 px-4 py-3 last:border-0">
-                          <span className="min-w-0 flex-1">
-                            <span className="block truncate text-sm font-medium text-fog-100">{item.label}</span>
-                            {item.keywords.length > 0 ? (
-                              <span className="block truncate font-mono text-[10.5px] text-fog-500">reconoce: {item.keywords.join(", ")}</span>
-                            ) : null}
-                          </span>
-                          {item.ref && (
-                            <span className="rounded-sm border border-cyanx-400/40 bg-cyanx-400/10 px-1.5 py-0.5 font-mono text-[9px] font-semibold tracking-[0.12em] text-cyanx-400">FRÍO</span>
-                          )}
-                          {item.heavy && (
-                            <span className="rounded-sm border border-amberx-400/40 bg-amberx-400/10 px-1.5 py-0.5 font-mono text-[9px] font-semibold tracking-[0.12em] text-amberx-400">PESADO</span>
-                          )}
-                          <span className="rounded-sm border border-ink-500 px-1.5 py-0.5 font-mono text-[9px] font-semibold tracking-[0.12em] text-fog-500">
-                            {item.custom ? "PERSONALIZADO" : "CATÁLOGO BASE"}
-                          </span>
-                          {item.custom ? (
-                            <button
-                              onClick={() => void removeMaterial(item.label)}
-                              className="btn-press flex items-center gap-1 rounded-md border border-ink-500 px-2 py-1 font-mono text-[9px] font-semibold tracking-[0.12em] text-fog-500 hover:border-alarm-400/60 hover:text-alarm-400"
-                            >
-                              <IconTrash /> ELIMINAR
-                            </button>
-                          ) : null}
-                        </li>
-                      ))}
-                    </ul>
-                  )}
-                </div>
-              </div>
+              <MaterialCatalog />
             </section>
           </Reveal>
 

@@ -9,9 +9,11 @@ export const shipments = pgTable("shipments", {
   origin: text("origin").notNull(),
   originCompany: text("origin_company"),
   originAddress: text("origin_address"),
+  originDistrict: text("origin_district"),
   destination: text("destination").notNull(),
   destinationCompany: text("destination_company"),
   destinationAddress: text("destination_address"),
+  destinationDistrict: text("destination_district"),
   originCode: text("origin_code").notNull(),
   destCode: text("dest_code").notNull(),
   cargoLabel: text("cargo_label").notNull(),
@@ -25,7 +27,7 @@ export const shipments = pgTable("shipments", {
   distanceKm: integer("distance_km").notNull().default(0),
   transitMin: integer("transit_min").notNull().default(0),
   costMxn: integer("cost_mxn").notNull().default(0),
-  status: text("status").notNull().default("programado"),
+  status: text("status").notNull().default("programada"),
   pickupAt: timestamp("pickup_at", { mode: "date" }).notNull(),
   deliveryAt: timestamp("delivery_at", { mode: "date" }).notNull(),
   createdAt: timestamp("created_at", { mode: "date" }).notNull().defaultNow(),
@@ -46,16 +48,54 @@ export const scheduleSteps = pgTable("schedule_steps", {
   status: text("status").notNull().default("pendiente"),
 });
 
+/**
+ * Líneas de carga de una operación: una tarea puede mover varios productos.
+ * `shipments.cargoLabel/quantity/unit` conserva el material principal para
+ * compatibilidad y para los resúmenes rápidos.
+ */
+export const shipmentItems = pgTable("shipment_items", {
+  id: uuid("id").defaultRandom().primaryKey(),
+  shipmentId: uuid("shipment_id")
+    .notNull()
+    .references(() => shipments.id, { onDelete: "cascade" }),
+  orderIndex: integer("order_index").notNull().default(1),
+  label: text("label").notNull(),
+  quantity: integer("quantity").notNull().default(1),
+  unit: text("unit").notNull().default("pallets"),
+  refrigerated: boolean("refrigerated").notNull().default(false),
+  heavy: boolean("heavy").notNull().default(false),
+});
+
 export const companies = pgTable("companies", {
   id: uuid("id").defaultRandom().primaryKey(),
   name: text("name").notNull(),
   normalizedName: text("normalized_name").notNull(),
   address: text("address").notNull(),
+  /** Barrio o colonia: afina la ubicación dentro de la ciudad. */
+  district: text("district").notNull().default(""),
   city: text("city").notNull(),
   cityCode: text("city_code").notNull(),
   country: text("country").notNull().default("MX"),
   contactName: text("contact_name"),
   contactPhone: text("contact_phone"),
+  active: boolean("active").notNull().default(true),
+  createdAt: timestamp("created_at", { mode: "date" }).notNull().defaultNow(),
+});
+
+/**
+ * Catálogo configurable de tipos de material.
+ * El motor lo usa para reconocer la carga en la instrucción; si un material no
+ * existe, el administrador puede darlo de alta en el momento y queda aprendido.
+ */
+export const materials = pgTable("materials", {
+  id: uuid("id").defaultRandom().primaryKey(),
+  label: text("label").notNull(),
+  normalizedLabel: text("normalized_label").notNull().unique(),
+  /** Palabras clave separadas por coma, ya normalizadas (sin acentos). */
+  keywords: text("keywords").notNull().default(""),
+  refrigerated: boolean("refrigerated").notNull().default(false),
+  heavy: boolean("heavy").notNull().default(false),
+  sortIndex: integer("sort_index").notNull().default(100),
   active: boolean("active").notNull().default(true),
   createdAt: timestamp("created_at", { mode: "date" }).notNull().defaultNow(),
 });
@@ -92,3 +132,5 @@ export type ScheduleStepRecord = typeof scheduleSteps.$inferSelect;
 export type UserRecord = typeof users.$inferSelect;
 export type SessionRecord = typeof sessions.$inferSelect;
 export type CompanyRecord = typeof companies.$inferSelect;
+export type ShipmentItemRecord = typeof shipmentItems.$inferSelect;
+export type MaterialRecord = typeof materials.$inferSelect;

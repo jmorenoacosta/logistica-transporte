@@ -10,6 +10,16 @@ export interface StepDTO {
   status: string;
 }
 
+export interface ShipmentItemDTO {
+  id: string;
+  orderIndex: number;
+  label: string;
+  quantity: number;
+  unit: string;
+  refrigerated: boolean;
+  heavy: boolean;
+}
+
 export interface ShipmentDTO {
   id: string;
   code: string;
@@ -19,9 +29,11 @@ export interface ShipmentDTO {
   origin: string;
   originCompany: string | null;
   originAddress: string | null;
+  originDistrict: string | null;
   destination: string;
   destinationCompany: string | null;
   destinationAddress: string | null;
+  destinationDistrict: string | null;
   originCode: string;
   destCode: string;
   cargoLabel: string;
@@ -40,6 +52,8 @@ export interface ShipmentDTO {
   deliveryAt: string;
   createdAt: string;
   steps: StepDTO[];
+  /** Líneas de carga; vacío en órdenes creadas antes del multi-material. */
+  items: ShipmentItemDTO[];
 }
 
 export interface PlanResponse {
@@ -52,6 +66,7 @@ export interface CompanyDTO {
   id: string;
   name: string;
   address: string;
+  district: string;
   city: string;
   cityCode: string;
   country: string;

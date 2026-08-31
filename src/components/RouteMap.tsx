@@ -3,7 +3,8 @@
 import { useMemo } from "react";
 import type { ShipmentDTO } from "@/lib/types";
 import { CITIES, getCitiesForCountry, resolveCityCoords } from "@/lib/planner";
-import { fmtDur } from "@/lib/format";
+import { fmtDur, hasDelivery } from "@/lib/format";
+import { IconPin } from "./icons";
 
 // ── proyección ─────────────────────────────────────────────────
 const W = 620;
@@ -279,6 +280,47 @@ function RegionalRouteMap({ s }: { s: ShipmentDTO }) {
   );
 }
 
+/** Servicio en un solo punto: no hay ruta que dibujar, sí una parada que ubicar. */
+function SinglePointCard({ s }: { s: ShipmentDTO }) {
+  return (
+    <div className="overflow-hidden rounded-md border border-ink-600 bg-ink-900">
+      <div className="flex items-center justify-between gap-2 border-b border-ink-600 px-4 py-2.5">
+        <span className="mono-label">Punto de servicio</span>
+        <span className="rounded border border-safety-600/50 bg-safety-500/10 px-2 py-0.5 font-mono text-[9px] font-semibold tracking-[0.1em] text-safety-300">
+          SOLO RECOGIDA
+        </span>
+      </div>
+
+      <div className="flex items-start gap-3 px-4 py-5">
+        <span className="flex size-10 shrink-0 items-center justify-center rounded-md bg-safety-500/15 text-safety-300">
+          <IconPin />
+        </span>
+        <div className="min-w-0">
+          <p className="truncate font-display text-xl font-semibold tracking-wide text-fog-100">
+            {s.originCompany ?? s.origin}
+          </p>
+          {s.originAddress && (
+            <p className="mt-0.5 truncate text-[12px] text-fog-400">
+              {s.originAddress}
+              {s.originDistrict && `, ${s.originDistrict}`}
+            </p>
+          )}
+          <p className="mt-1 font-mono text-[10.5px] tracking-[0.1em] text-fog-500">
+            {s.originCode} · {s.country} · {s.currency}
+          </p>
+        </div>
+      </div>
+
+      <div className="border-t border-ink-600 px-4 py-2.5">
+        <span className="font-mono text-[10.5px] tracking-wider text-fog-500">
+          {s.quantity} {s.unit.toUpperCase()} · {s.cargoLabel.toUpperCase()} · SIN ENTREGA PROGRAMADA
+        </span>
+      </div>
+    </div>
+  );
+}
+
 export function RouteMap({ s }: { s: ShipmentDTO }) {
+  if (!hasDelivery(s)) return <SinglePointCard s={s} />;
   return s.country && s.country !== "MX" ? <RegionalRouteMap s={s} /> : <MexicoRouteMap s={s} />;
 }

@@ -3,8 +3,9 @@ import { and, asc, eq, ilike } from "drizzle-orm";
 import { db } from "@/db";
 import { companies } from "@/db/schema";
 import { getSessionUser } from "@/lib/auth";
-import { normalizeCompanyName, resolveCompanyCity } from "@/lib/company";
-import { getCountryMarket, isCountryCode, matchCompanyByAddress } from "@/lib/planner";
+import { inferCityFromText, normalizeCompanyName, resolveCompanyCity } from "@/lib/company";
+import { extractDistrict, validateAddressInput, validateCompanyNameInput, validateDistrictInput } from "@/lib/extraction";
+import { getCountryMarket, isCountryCode } from "@/lib/planner";
 
 function toDTO(row: typeof companies.$inferSelect) {
   return { ...row, createdAt: row.createdAt.toISOString() };
@@ -37,7 +38,15 @@ export async function POST(req: Request) {
     return NextResponse.json({ error: "Acceso restringido: requiere perfil de administrador." }, { status: 401 });
   }
 
-  let body: { name?: unknown; address?: unknown; city?: unknown; country?: unknown; contactName?: unknown; contactPhone?: unknown };
+  let body: {
+    name?: unknown;
+    address?: unknown;
+    district?: unknown;
+    city?: unknown;
+    country?: unknown;
+    contactName?: unknown;
+    contactPhone?: unknown;
+  };
   try {
     body = (await req.json()) as typeof body;
   } catch {
@@ -47,18 +56,36 @@ export async function POST(req: Request) {
   const name = typeof body.name === "string" ? body.name.trim() : "";
   const address = typeof body.address === "string" ? body.address.trim() : "";
   const country = typeof body.country === "string" && isCountryCode(body.country) ? body.country : "MX";
+  const districtRaw = typeof body.district === "string" ? body.district.trim() : "";
+  // Si no se envía barrio, se intenta leer de la propia dirección.
+  const district = districtRaw || extractDistrict(address) || "";
   const cityRaw = typeof body.city === "string" ? body.city : "";
-  const city = resolveCompanyCity(country, cityRaw);
+  // Si no llega el código de ciudad se deduce de la dirección escrita.
+  const city = resolveCompanyCity(country, cityRaw) ?? inferCityFromText(country, `${cityRaw} ${address}`);
   const normalizedName = normalizeCompanyName(name);
 
-  if (name.length < 2 || normalizedName.length < 2) {
-    return NextResponse.json({ error: "Indica el nombre comercial de la empresa." }, { status: 422 });
+  // Mismas reglas que aplica la consola: el nombre no puede ser una dirección
+  // y la dirección debe ser localizable (incluir número).
+  const nameError = validateCompanyNameInput(name) ?? (normalizedName.length < 2 ? "Indica el nombre comercial de la empresa." : null);
+  if (nameError) {
+    return NextResponse.json({ error: nameError, field: "name" }, { status: 422 });
   }
-  if (address.length < 4) {
-    return NextResponse.json({ error: "Indica una dirección de al menos 4 caracteres." }, { status: 422 });
+  const addressError = validateAddressInput(address);
+  if (addressError) {
+    return NextResponse.json({ error: addressError, field: "address" }, { status: 422 });
+  }
+  const districtError = validateDistrictInput(district);
+  if (districtError) {
+    return NextResponse.json({ error: districtError, field: "district" }, { status: 422 });
   }
   if (!city) {
-    return NextResponse.json({ error: `La ciudad no pertenece a la cobertura de ${getCountryMarket(country).name}.` }, { status: 422 });
+    return NextResponse.json(
+      {
+        error: `No se identificó la ciudad. Selecciona una con cobertura en ${getCountryMarket(country).name} o inclúyela en la dirección.`,
+        field: "city",
+      },
+      { status: 422 },
+    );
   }
 
   const [existing] = await db
@@ -70,39 +97,13 @@ export async function POST(req: Request) {
     return NextResponse.json({ error: "Esta empresa ya existe en el directorio.", company: toDTO(existing) }, { status: 409 });
   }
 
-  // Validación por dirección: si la dirección ya pertenece a una empresa del
-  // directorio, no se duplica — se reutiliza la ficha existente.
-  const sameCountry = await db
-    .select()
-    .from(companies)
-    .where(and(eq(companies.country, country), eq(companies.active, true)));
-  const addressOwner = matchCompanyByAddress(
-    address,
-    sameCountry.map((row) => ({
-      id: row.id,
-      name: row.name,
-      address: row.address,
-      city: row.city,
-      cityCode: row.cityCode,
-      country: row.country,
-    })),
-  );
-  if (addressOwner) {
-    const ownerRow = sameCountry.find((row) => row.id === addressOwner.id);
-    if (ownerRow) {
-      return NextResponse.json(
-        { error: `Esta dirección ya pertenece a «${ownerRow.name}». Se asocia la ficha existente.`, company: toDTO(ownerRow) },
-        { status: 409 },
-      );
-    }
-  }
-
   const [company] = await db
     .insert(companies)
     .values({
       name,
       normalizedName,
       address,
+      district,
       city: city.name,
       cityCode: city.code,
       country,

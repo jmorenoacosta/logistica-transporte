@@ -2,7 +2,7 @@
 
 import type { DriverDTO } from "@/lib/types";
 import { Reveal } from "@/components/Reveal";
-import { IconArrow, IconRoute, IconScan, IconTruck } from "@/components/icons";
+import { IconArrow } from "@/components/icons";
 
 function initials(name: string) {
   return name
@@ -28,36 +28,7 @@ export function DriverGate({ drivers, onPick }: { drivers: DriverDTO[] | null; o
             <span className="text-safety-500">hoy?</span>
           </h1>
           <p className="mt-5 max-w-sm text-[15px] leading-relaxed text-fog-400">
-            Selecciona tu nombre para abrir tu bitácora de ruta: la torre carga automáticamente tus recolecciones
-            asignadas, el cronograma y el radar de navegación.
-          </p>
-
-          <ol className="mt-8 grid gap-3">
-            {[
-              { icon: IconScan, t: "Identifícate", d: "Elige tu perfil de operador." },
-              { icon: IconRoute, t: "Revisa tu ruta", d: "Origen, destino, carga y horarios del día." },
-              { icon: IconTruck, t: "Marca cada etapa", d: "La torre ve tu avance en tiempo real." },
-            ].map((s, i) => {
-              const Icon = s.icon;
-              return (
-                <li key={s.t} className="panel-inset flex items-center gap-4 px-4 py-3">
-                  <span className="flex size-9 shrink-0 items-center justify-center rounded-md bg-safety-500/12 text-lg text-safety-400">
-                    <Icon />
-                  </span>
-                  <div>
-                    <div className="font-display text-lg font-semibold uppercase leading-none tracking-wide text-fog-100">
-                      <span className="mr-1.5 font-mono text-[11px] text-fog-500">{i + 1}.</span>
-                      {s.t}
-                    </div>
-                    <div className="mt-1 text-[12.5px] text-fog-500">{s.d}</div>
-                  </div>
-                </li>
-              );
-            })}
-          </ol>
-
-          <p className="mt-8 font-mono text-[10px] tracking-[0.18em] text-fog-500">
-            ¿SIN ACCESO? REPORTE A TORRE · CANAL 4 · 55 0184 2200
+            Selecciona tu nombre para abrir tu agenda con las recolecciones asignadas.
           </p>
         </Reveal>
 
